@@ -738,16 +738,18 @@ function bootPlayground(): void {
         signal: activeAbort.signal,
       });
 
-      // Preserve non-system messages for multi-turn continuity
-      conversationHistory.splice(0, conversationHistory.length, ...result.messages.slice(1));
       renderPlanList(planChecklist, planSummary, result.plan);
 
       if (result.stopReason === 'aborted') {
         appendMessage('error', 'Run aborted by user.');
-      } else if (result.reply) {
-        appendMessage('assistant', result.reply);
       } else {
-        appendMessage('assistant', `Finished (${result.stopReason}).`);
+        // Preserve non-system messages only when the run wasn't aborted mid-tool-call
+        conversationHistory.splice(0, conversationHistory.length, ...result.messages.slice(1));
+        if (result.reply) {
+          appendMessage('assistant', result.reply);
+        } else {
+          appendMessage('assistant', `Finished (${result.stopReason}).`);
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
