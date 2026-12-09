@@ -1,0 +1,29 @@
+{
+  "name": "browser-dom-harness",
+  "version": "0.1.0",
+  "description": "Lightweight Pi-inspired in-page browser chat agent harness",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "dev": "vite",
+    "build": "tsc -p tsconfig.build.json && vite build"
+  },
+  "dependencies": {
+    "@page-agent/page-controller": "^1.12.4"
+  },
+  "devDependencies": {
+    "happy-dom": "^17.4.4",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9"
+  }
+}
