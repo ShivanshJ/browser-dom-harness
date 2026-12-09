@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>browser-dom-harness — In-Page Browser Chat Agent Playground</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="playground-layout" class="playground-layout">
+      <main id="workspace-host" class="workspace-host" aria-label="Mock SaaS Workspace"></main>
+
+      <aside
+        id="chat-widget"
+        class="chat-widget"
+        data-dom-harness-ignore="true"
+        aria-label="In-Page Browser Chat Agent"
+      >
+        <header class="chat-header">
+          <div>
+            <div class="chat-title-row">
+              <span class="chat-badge">browser-dom-harness</span>
+              <span class="ignore-pill" title="Tagged with data-dom-harness-ignore=&quot;true&quot;">
+                DOM-ignored
+              </span>
+            </div>
+            <h2 class="chat-heading">In-Page Chat Agent</h2>
+          </div>
+
+          <div class="mode-toggle" role="group" aria-label="LLM Mode">
+            <button
+              id="mode-scripted-btn"
+              type="button"
+              class="mode-btn is-active"
+              aria-pressed="true"
+            >
+              Scripted Demo
+            </button>
+            <button
+              id="mode-openai-btn"
+              type="button"
+              class="mode-btn"
+              aria-pressed="false"
+            >
+              Live OpenAI
+            </button>
+          </div>
+        </header>
+
+        <section id="openai-config-panel" class="openai-config-panel" hidden>
+          <div class="config-grid">
+            <label class="config-field">
+              <span>Base URL</span>
+              <input
+                id="openai-base-url"
+                type="url"
+                value="https://api.openai.com/v1"
+                placeholder="https://api.openai.com/v1"
+              />
+            </label>
+            <label class="config-field">
+              <span>Model</span>
+              <input
+                id="openai-model"
+                type="text"
+                value="gpt-4o-mini"
+                placeholder="gpt-4o-mini"
+              />
+            </label>
+          </div>
+          <label class="config-field">
+            <span>API Key (stored in memory only)</span>
+            <input
+              id="openai-api-key"
+              type="password"
+              placeholder="sk-..."
+              autocomplete="off"
+            />
+          </label>
+        </section>
+
+        <section class="showcase-prompts" aria-label="Example prompts">
+          <span class="section-label">Try a trace:</span>
+          <div class="chip-row">
+            <button type="button" class="prompt-chip" data-prompt="switch to dark mode">
+              switch to dark mode
+            </button>
+            <button type="button" class="prompt-chip" data-prompt="submit the account form">
+              submit the account form
+            </button>
+            <button type="button" class="prompt-chip" data-prompt="where is the dark mode toggle?">
+              where is the dark mode toggle?
+            </button>
+            <button type="button" class="prompt-chip" data-prompt="check billing summary">
+              check billing summary
+            </button>
+          </div>
+        </section>
+
+        <section class="plan-panel" aria-label="Live Plan Checklist">
+          <div class="panel-header">
+            <span class="section-label">Live Plan</span>
+            <span id="plan-summary" class="panel-meta">No active plan</span>
+          </div>
+          <ul id="plan-checklist" class="plan-checklist">
+            <li class="plan-empty">Plans created via <code>update_plan</code> appear here.</li>
+          </ul>
+        </section>
+
+        <section id="chat-messages" class="chat-messages" aria-label="Conversation">
+          <div class="chat-msg chat-msg-system">
+            Ask the agent to inspect, navigate, highlight, or act on Acme Workspace. The chat
+            widget carries <code>data-dom-harness-ignore="true"</code> so the agent never indexes
+            itself.
+          </div>
+        </section>
+
+        <form id="chat-form" class="chat-form">
+          <input
+            id="chat-input"
+            type="text"
+            placeholder="Ask the browser agent..."
+            autocomplete="off"
+          />
+          <button id="chat-send-btn" type="submit" class="btn-primary">Send</button>
+          <button id="chat-abort-btn" type="button" class="btn-secondary" hidden>Stop</button>
+        </form>
+
+        <section class="trace-panel" aria-label="Event Trace Log">
+          <div class="panel-header">
+            <span class="section-label">Event Trace</span>
+            <button id="clear-trace-btn" type="button" class="link-btn">Clear</button>
+          </div>
+          <div id="event-trace-log" class="event-trace-log"></div>
+        </section>
+      </aside>
+    </div>
+
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>
