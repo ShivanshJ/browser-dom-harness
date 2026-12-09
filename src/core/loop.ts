@@ -177,10 +177,13 @@ export class BrowserDomHarness {
       this.emit({ type: 'turn_start', turn });
       session.turns = turn;
 
+      const messages = this.preparePromptMessages(session);
+      this.emit({ type: 'llm_request', turn, messages, tools: session.registry.schemas });
+
       let response: LlmResponse;
       try {
         response = await this.config.llm.complete({
-          messages: this.preparePromptMessages(session),
+          messages,
           tools: session.registry.schemas,
           parallelToolCalls: this.parallelToolCalls,
           signal: session.signal,
@@ -205,7 +208,13 @@ export class BrowserDomHarness {
         content,
         ...(response.toolCalls.length > 0 ? { toolCalls: response.toolCalls } : {}),
       });
-      this.emit({ type: 'assistant_message', turn, content, toolCalls: response.toolCalls });
+      this.emit({
+        type: 'assistant_message',
+        turn,
+        content,
+        toolCalls: response.toolCalls,
+        ...(response.usage ? { usage: response.usage } : {}),
+      });
 
       if (response.toolCalls.length === 0) {
         return this.finishRun(session, 'completed', content);

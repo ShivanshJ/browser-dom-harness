@@ -15,6 +15,7 @@ import {
   type DemoWorkspaceState,
 } from './app-map.js';
 import { createScriptedDemoLlm } from './scripted-llm.js';
+import { renderPromptInspector } from './prompt-inspector.js';
 
 export type DemoRoute = '/dashboard' | '/account' | '/billing';
 
@@ -515,6 +516,8 @@ function formatTraceEntry(event: HarnessEvent): { text: string; tone: 'neutral' 
       return { text: `[run_start] "${event.userMessage}"`, tone: 'neutral' };
     case 'turn_start':
       return { text: `[turn ${event.turn}] calling LLM...`, tone: 'neutral' };
+    case 'llm_request':
+      return { text: `[turn ${event.turn}] prompt: ${event.messages.length} messages`, tone: 'neutral' };
     case 'tool_call':
       return {
         text: `[turn ${event.turn}] -> ${event.call.name}(${JSON.stringify(event.call.arguments)})`,
@@ -540,13 +543,17 @@ function formatTraceEntry(event: HarnessEvent): { text: string; tone: 'neutral' 
         text: `[turn ${event.turn}] plan updated (${event.plan.length} steps)`,
         tone: 'ok',
       };
-    case 'assistant_message':
+    case 'assistant_message': {
+      const usage = event.usage
+        ? ` (in ${event.usage.promptTokens ?? '?'} tok, cached ${event.usage.cachedTokens ?? 0}, out ${event.usage.completionTokens ?? '?'})`
+        : '';
       return {
         text: event.content
-          ? `[turn ${event.turn}] assistant: ${event.content}`
-          : `[turn ${event.turn}] assistant requested ${event.toolCalls.length} tool(s)`,
+          ? `[turn ${event.turn}] assistant${usage}: ${event.content}`
+          : `[turn ${event.turn}] assistant requested ${event.toolCalls.length} tool(s)${usage}`,
         tone: 'neutral',
       };
+    }
     case 'run_complete':
       return {
         text: `[run_complete] stopReason=${event.result.stopReason} turns=${event.result.turns}`,
@@ -649,7 +656,15 @@ function bootPlayground(): void {
     chatMessages.scrollTop = chatMessages.scrollHeight;
   };
 
+  const traceEvents: HarnessEvent[] = [];
   const appendTrace = (event: HarnessEvent) => {
+    traceEvents.push(event);
+    if (event.type === 'llm_request') {
+      console.debug(`[dom-harness] turn ${event.turn} prompt`, event.messages, event.tools);
+      traceLog.append(renderPromptInspector(event));
+      traceLog.scrollTop = traceLog.scrollHeight;
+      return;
+    }
     const formatted = formatTraceEntry(event);
     const toneClass =
       formatted.tone === 'error'
@@ -676,6 +691,16 @@ function bootPlayground(): void {
   modeOpenAiBtn.addEventListener('click', () => setMode('openai'));
   clearTraceBtn.addEventListener('click', () => {
     traceLog.replaceChildren();
+    traceEvents.length = 0;
+  });
+  const downloadTraceBtn = document.getElementById('download-trace-btn') as HTMLButtonElement;
+  downloadTraceBtn.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(traceEvents, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `dom-harness-trace-${Date.now()}.json`;
+    link.click();
+    URL.revokeObjectURL(link.href);
   });
 
   const resolveLlmClient = (): LlmClient | null => {

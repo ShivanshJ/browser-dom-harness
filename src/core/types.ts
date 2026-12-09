@@ -152,10 +152,23 @@ export interface RunResult {
 export type HarnessEvent =
   | { type: 'run_start'; userMessage: string; plan: PlanStep[] }
   | { type: 'turn_start'; turn: number }
+  | {
+      /** Exactly what is sent to the LLM this turn, after pruning and transformContext. */
+      type: 'llm_request';
+      turn: number;
+      messages: ChatMessage[];
+      tools: ToolSchema[];
+    }
   | { type: 'tool_call'; turn: number; call: ToolCall }
   | { type: 'tool_result'; turn: number; call: ToolCall; result: ToolResult }
   | { type: 'plan_updated'; turn: number; plan: PlanStep[] }
-  | { type: 'assistant_message'; turn: number; content: string; toolCalls: ToolCall[] }
+  | {
+      type: 'assistant_message';
+      turn: number;
+      content: string;
+      toolCalls: ToolCall[];
+      usage?: LlmResponse['usage'];
+    }
   | { type: 'run_complete'; result: RunResult };
 
 export type ApiActionHandler = (

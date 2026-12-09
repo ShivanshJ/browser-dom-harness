@@ -204,3 +204,24 @@ describe('search_map', () => {
     expect(res.ok && res.result.note).toMatch(/stale/);
   });
 });
+
+describe('llm_request event', () => {
+  it('emits the exact messages and tools passed to the LLM each turn', async () => {
+    const seen: unknown[] = [];
+    const llm: LlmClient = {
+      complete: async (input) => {
+        seen.push(input.messages);
+        return { content: 'hi', toolCalls: [], usage: { promptTokens: 10 } };
+      },
+    };
+    const transport: ToolTransport = { executeBrowserTool: vi.fn() };
+    const harness = new BrowserDomHarness({ llm, transport, appMap: { pages: [], actions: [] } });
+    const events: Array<{ type: string; messages?: unknown; usage?: unknown }> = [];
+    harness.subscribe((e) => events.push(e as never));
+    await harness.run('hello', { currentUrl: 'https://app.test/' });
+
+    const request = events.find((e) => e.type === 'llm_request');
+    expect(request?.messages).toBe(seen[0]);
+    expect(events.find((e) => e.type === 'assistant_message')?.usage).toEqual({ promptTokens: 10 });
+  });
+});
