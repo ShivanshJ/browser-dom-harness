@@ -4,6 +4,8 @@ export type ToolErrorCode =
   | 'ELEMENT_DETACHED'
   | 'ELEMENT_NOT_FOUND'
   | 'ELEMENT_OCCLUDED'
+  | 'ELEMENT_MISMATCH'
+  | 'LOOP_DETECTED'
   | 'INVALID_ARGS'
   | 'UNKNOWN_TOOL'
   | 'API_ERROR'
@@ -83,6 +85,8 @@ export type DomActionOp = 'click' | 'input' | 'select' | 'scroll' | 'press_key';
 export interface DomActionInput {
   op: DomActionOp;
   index?: number;
+  /** Visible text of the intended element; verified against the indexed element before acting. */
+  target?: string;
   value?: string;
   direction?: 'up' | 'down';
   pages?: number;

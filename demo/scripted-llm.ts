@@ -152,12 +152,12 @@ function handleDarkModePrompt(
   }
 
   if (darkIdx !== null) {
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: darkIdx });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: darkIdx, target: 'Dark Mode' });
   }
 
   const profileIdx = findElementIndexById(snapshot, 'user-profile-button');
   if (profileIdx !== null) {
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx, target: 'Profile' });
   }
 
   return makeReply(
@@ -222,7 +222,7 @@ function handleAccountFormPrompt(
     if (saveIdx === null) {
       return makeReply('Could not find the Account Save button (#account-save-button) on the page.');
     }
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx, target: 'Save Changes' });
   }
 
   if (disabledFailure && planUpdates.length < 2) {
@@ -251,6 +251,7 @@ function handleAccountFormPrompt(
     return makeCallResponse(nextId(), 'dom_action', {
       op: 'input',
       index: emailIdx,
+      target: 'account-email-input',
       value: 'alex@acme.dev',
     });
   }
@@ -259,7 +260,7 @@ function handleAccountFormPrompt(
     if (saveIdx === null) {
       return makeReply('Could not find the Account Save button (#account-save-button) to retry.');
     }
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx, target: 'Save Changes' });
   }
 
   if (planUpdates.length < 3) {
@@ -314,7 +315,7 @@ function handleWhereDarkModePrompt(
 
   const profileIdx = findElementIndexById(snapshot, 'user-profile-button');
   if (profileIdx !== null) {
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx, target: 'Profile' });
   }
 
   return makeReply('Could not locate the Profile menu button to reveal the Dark Mode toggle.');

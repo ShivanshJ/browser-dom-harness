@@ -33,7 +33,7 @@ const UNIFIED_TOOL_SCHEMAS: readonly ToolSchema[] = [
   {
     name: 'search_map',
     description:
-      'Search pages, UI surfaces, elements, and API actions in the in-memory App Map.',
+      'Search pages, UI surfaces, elements, and API actions in the App Map. The map is a hint and may be stale. It never proves an element is on the page; only inspect_dom does.',
     parameters: {
       type: 'object',
       properties: {
@@ -115,7 +115,7 @@ const UNIFIED_TOOL_SCHEMAS: readonly ToolSchema[] = [
   {
     name: 'dom_action',
     description:
-      'Perform a live DOM action (click, input, select, scroll, or press_key) using element indices from inspect_dom.',
+      'Perform a live DOM action (click, input, select, scroll, or press_key) using element indices from inspect_dom. The result has an `effect` field describing what changed on the target. Read it before deciding the next step.',
     parameters: {
       type: 'object',
       properties: {
@@ -127,7 +127,12 @@ const UNIFIED_TOOL_SCHEMAS: readonly ToolSchema[] = [
         index: {
           type: 'integer',
           description:
-            'Indexed target element (required for click, input, select).',
+            'Indexed target element from the LATEST snapshot (required for click, input, select). Indices change after every action.',
+        },
+        target: {
+          type: 'string',
+          description:
+            'Visible text or label of the element at that index, copied from the snapshot (required for click, input, select). The action is rejected if it does not match.',
         },
         value: {
           type: 'string',

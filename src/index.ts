@@ -25,6 +25,7 @@ export type {
 export { buildStaticSystemPrompt, buildTurnContextMessage } from './core/prompt.js';
 export {
   canonicalizeArgs,
+  detectLoopBlock,
   detectStuckLoop,
   pruneStaleSnapshots,
   type ToolCallOutcome,

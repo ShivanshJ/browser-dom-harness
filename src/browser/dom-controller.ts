@@ -14,6 +14,13 @@ import {
   isElementDisabled,
   isElementReadOnly,
 } from './actionability.js';
+import {
+  describeEffect,
+  isAlreadySelectedChoice,
+  matchesTargetText,
+  readElementLabel,
+  readElementState,
+} from './element-state.js';
 import { NavigatorController } from './navigator-controller.js';
 
 const DEFAULT_IGNORE_ATTRIBUTE = 'data-dom-harness-ignore';
@@ -60,6 +67,13 @@ const DISABLED_ATTRIBUTE_KEY_PATTERN = /(?:^|\s)(?:disabled|aria-disabled)=/;
 const READONLY_ATTRIBUTE_KEY_PATTERN = /(?:^|\s)(?:readonly|aria-readonly)=/;
 
 type ToolFailure = Extract<ToolResult, { ok: false }>;
+
+interface DomActionResult {
+  op: DomActionOp;
+  message: string;
+  /** What happened to the target element itself, so the model can verify progress. */
+  effect?: string;
+}
 
 const DISPOSED_ERROR = 'BrowserDomController has been disposed.';
 
@@ -449,7 +463,7 @@ export class BrowserDomController {
    */
   async domAction(
     input: DomActionInput,
-  ): Promise<ToolResult<{ op: DomActionOp; message: string }>> {
+  ): Promise<ToolResult<DomActionResult>> {
     const unavailable = await this.ensureReady();
     if (unavailable) {
       return unavailable;
@@ -680,7 +694,7 @@ export class BrowserDomController {
   private async executeTargetedAction(
     op: 'click' | 'input' | 'select',
     input: DomActionInput,
-  ): Promise<ToolResult<{ op: DomActionOp; message: string }>> {
+  ): Promise<ToolResult<DomActionResult>> {
     const index = input.index;
     if (typeof index !== 'number' || !Number.isInteger(index)) {
       return {
@@ -711,7 +725,38 @@ export class BrowserDomController {
       };
     }
 
+    const target = element!;
+    const label = readElementLabel(target);
+    if (typeof input.target === 'string' && !matchesTargetText(target, input.target)) {
+      return {
+        ok: false,
+        errorCode: 'ELEMENT_MISMATCH',
+        error:
+          `Index ${index} is ${label ? `"${label}"` : describeElement(target)}, not "${input.target}". ` +
+          'Indices change after every action. Find the element whose text matches in the latest snapshot and use its index.',
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+
+    if (op === 'click' && isAlreadySelectedChoice(target)) {
+      const snapshot = await this.captureSnapshotSafe();
+      return {
+        ok: true,
+        result: {
+          op,
+          message: 'Not clicked.',
+          effect:
+            `[${index}] "${label}" is already selected (${Object.entries(readElementState(target))
+              .map(([k, v]) => `${k}=${v}`)
+              .join(', ')}). ` + 'If this is the goal state, the task is done.',
+        },
+        snapshot,
+        changed: false,
+      };
+    }
+
     const prevHash = await this.ensureBaselineHash();
+    const stateBefore = readElementState(target);
 
     let actionResult: { success: boolean; message: string };
     try {
@@ -735,12 +780,20 @@ export class BrowserDomController {
       };
     }
 
-    return this.finalizeAction(op, prevHash, actionResult);
+    return this.finalizeAction(op, prevHash, actionResult, (pageChanged) =>
+      describeEffect({
+        index,
+        label,
+        before: stateBefore,
+        after: target.isConnected ? readElementState(target) : null,
+        pageChanged,
+      }),
+    );
   }
 
   private async executeScroll(
     input: DomActionInput,
-  ): Promise<ToolResult<{ op: DomActionOp; message: string }>> {
+  ): Promise<ToolResult<DomActionResult>> {
     const direction = input.direction ?? 'down';
     if (direction !== 'up' && direction !== 'down') {
       return {
@@ -810,7 +863,7 @@ export class BrowserDomController {
 
   private async executePressKey(
     input: DomActionInput,
-  ): Promise<ToolResult<{ op: DomActionOp; message: string }>> {
+  ): Promise<ToolResult<DomActionResult>> {
     if (typeof input.value !== 'string' || !input.value.trim()) {
       return {
         ok: false,
@@ -888,7 +941,8 @@ export class BrowserDomController {
     op: DomActionOp,
     prevHash: string,
     outcome: { success: boolean; message: string },
-  ): Promise<ToolResult<{ op: DomActionOp; message: string }>> {
+    describeTargetEffect?: (pageChanged: boolean) => string,
+  ): Promise<ToolResult<DomActionResult>> {
     await waitForDomSettle(
       this.getDocument(),
       this.settleQuietMs,
@@ -917,9 +971,10 @@ export class BrowserDomController {
       };
     }
 
+    const effect = describeTargetEffect?.(changed);
     return {
       ok: true,
-      result: { op, message: outcome.message },
+      result: effect ? { op, message: outcome.message, effect } : { op, message: outcome.message },
       snapshot,
       changed,
     };

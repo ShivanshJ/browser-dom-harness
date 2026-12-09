@@ -7,6 +7,9 @@ export interface MapSearchMatch {
   snippet: string;
 }
 
+const MAP_STALENESS_NOTE =
+  'Map elements are hints and may be stale. Confirm the element exists in inspect_dom before acting on it or telling the user about it.';
+
 function includesFolded(haystack: string | undefined, needle: string): boolean {
   return typeof haystack === 'string' && haystack.toLowerCase().includes(needle);
 }
@@ -18,7 +21,7 @@ export function searchMap(
   appMap: AppMap,
   query: string,
   limit = 10,
-): ToolResult<{ query: string; matches: MapSearchMatch[] }> {
+): ToolResult<{ query: string; matches: MapSearchMatch[]; note?: string }> {
   if (typeof query !== 'string') {
     return {
       ok: false,
@@ -100,6 +103,7 @@ export function searchMap(
     result: {
       query,
       matches: matches.slice(0, limit),
+      ...(matches.some((m) => m.kind === 'element') ? { note: MAP_STALENESS_NOTE } : {}),
     },
   };
 }

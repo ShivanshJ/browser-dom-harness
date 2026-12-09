@@ -51,6 +51,15 @@ function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null
     return invalidArgs(`dom_action "${op}" "index" must be an integer when provided.`);
   }
 
+  if (
+    TARGETED_DOM_OPS.has(op) &&
+    (typeof args.target !== 'string' || !args.target.trim())
+  ) {
+    return invalidArgs(
+      `dom_action "${op}" requires "target": the visible text or label of the element at that index, copied from the latest snapshot.`,
+    );
+  }
+
   if (VALUE_REQUIRED_DOM_OPS.has(op) && typeof args.value !== 'string') {
     return invalidArgs(`dom_action "${op}" requires a string "value" argument.`);
   }

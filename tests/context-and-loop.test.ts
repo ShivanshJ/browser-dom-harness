@@ -144,7 +144,7 @@ describe('context utilities', () => {
       {
         role: 'assistant',
         content: '',
-        toolCalls: [{ id: 'c2', name: 'dom_action', arguments: { op: 'click', index: 10 } }],
+        toolCalls: [{ id: 'c2', name: 'dom_action', arguments: { op: 'click', index: 10, target: 'Button' } }],
       },
       {
         role: 'tool',
@@ -277,11 +277,11 @@ describe('BrowserDomHarness ReAct loop', () => {
       }),
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-2', name: 'dom_action', arguments: { op: 'click', index: 10 } }],
+        toolCalls: [{ id: 'tc-2', name: 'dom_action', arguments: { op: 'click', index: 10, target: 'Button' } }],
       }),
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-3', name: 'dom_action', arguments: { op: 'click', index: 12 } }],
+        toolCalls: [{ id: 'tc-3', name: 'dom_action', arguments: { op: 'click', index: 12, target: 'Button' } }],
       }),
       () => ({
         content: 'Switched to dark mode.',
@@ -372,7 +372,7 @@ describe('BrowserDomHarness ReAct loop', () => {
     const { llm, calls } = createScriptedLlm([
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-1', name: 'dom_action', arguments: { op: 'click', index: 7 } }],
+        toolCalls: [{ id: 'tc-1', name: 'dom_action', arguments: { op: 'click', index: 7, target: 'Button' } }],
       }),
       () => ({
         content: '',
@@ -380,13 +380,13 @@ describe('BrowserDomHarness ReAct loop', () => {
           {
             id: 'tc-2',
             name: 'dom_action',
-            arguments: { op: 'input', index: 3, value: 'alice@acme.io' },
+            arguments: { op: 'input', index: 3, target: 'Email', value: 'alice@acme.io' },
           },
         ],
       }),
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-3', name: 'dom_action', arguments: { op: 'click', index: 7 } }],
+        toolCalls: [{ id: 'tc-3', name: 'dom_action', arguments: { op: 'click', index: 7, target: 'Button' } }],
       }),
       () => ({
         content: 'Filled your email and saved the form.',
@@ -550,15 +550,15 @@ describe('BrowserDomHarness ReAct loop', () => {
     const { llm, calls } = createScriptedLlm([
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-1', name: 'dom_action', arguments: { op: 'click', index: 7 } }],
+        toolCalls: [{ id: 'tc-1', name: 'dom_action', arguments: { op: 'click', index: 7, target: 'Button' } }],
       }),
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-2', name: 'dom_action', arguments: { op: 'click', index: 7 } }],
+        toolCalls: [{ id: 'tc-2', name: 'dom_action', arguments: { op: 'click', index: 7, target: 'Button' } }],
       }),
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-3', name: 'dom_action', arguments: { op: 'click', index: 7 } }],
+        toolCalls: [{ id: 'tc-3', name: 'dom_action', arguments: { op: 'click', index: 7, target: 'Button' } }],
       }),
       () => ({
         content: 'Stopping because Save is disabled.',
@@ -834,15 +834,15 @@ describe('BrowserDomHarness ReAct loop', () => {
     const { llm, calls } = createScriptedLlm([
       () => ({
         content: '',
-        toolCalls: [{ id: '1', name: 'dom_action', arguments: { op: 'click', index: 5 } }],
+        toolCalls: [{ id: '1', name: 'dom_action', arguments: { op: 'click', index: 5, target: 'Button' } }],
       }),
       () => ({
         content: '',
-        toolCalls: [{ id: '2', name: 'dom_action', arguments: { index: 5, op: 'click' } }],
+        toolCalls: [{ id: '2', name: 'dom_action', arguments: { index: 5, target: 'Button', op: 'click' } }],
       }),
       () => ({
         content: '',
-        toolCalls: [{ id: '3', name: 'dom_action', arguments: { op: 'click', index: 5 } }],
+        toolCalls: [{ id: '3', name: 'dom_action', arguments: { op: 'click', index: 5, target: 'Button' } }],
       }),
       () => ({
         content: 'Done.',

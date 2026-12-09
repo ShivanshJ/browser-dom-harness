@@ -1,5 +1,6 @@
 import {
   canonicalizeArgs,
+  detectLoopBlock,
   detectStuckLoop,
   pruneStaleSnapshots,
   type ToolCallOutcome,
@@ -250,7 +251,10 @@ export class BrowserDomHarness {
 
     const argsKey = canonicalizeArgs(call.arguments ?? {});
     const nudge = detectStuckLoop(session.toolHistory, { name: call.name, argsKey });
-    const rawResult = await this.runWithBeforeHook(call, session.registry, session.signal);
+    const loopBlock = detectLoopBlock(session.toolHistory, { name: call.name, argsKey });
+    const rawResult: ToolResult = loopBlock
+      ? { ok: false, errorCode: 'LOOP_DETECTED', error: loopBlock.reason, changed: false }
+      : await this.runWithBeforeHook(call, session.registry, session.signal);
 
     if (call.name === 'update_plan' && rawResult.ok) {
       this.emit({ type: 'plan_updated', turn, plan: this.planManager.getSteps() });
@@ -266,7 +270,7 @@ export class BrowserDomHarness {
       changed: rawResult.changed,
     });
 
-    const { eventResult, messagePayload } = applyStuckNudge(rawResult, nudge);
+    const { eventResult, messagePayload } = applyStuckNudge(rawResult, loopBlock ? null : nudge);
     this.emit({ type: 'tool_result', turn, call, result: eventResult });
     session.conversation.push({
       role: 'tool',
