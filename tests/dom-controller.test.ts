@@ -21,6 +21,16 @@ function setLayoutBox(el: HTMLElement, width = 100, height = 32): void {
   });
 }
 
+function findSnapshotLine(content: string, id: string): string | undefined {
+  return content.split('\n').find((line) => line.includes(`id=${id}`));
+}
+
+function findSnapshotIndex(content: string, id: string): number | undefined {
+  const line = findSnapshotLine(content, id);
+  const match = line ? /\[(\d+)\]/.exec(line) : null;
+  return match ? Number.parseInt(match[1], 10) : undefined;
+}
+
 function createMockPageController(
   elements: Map<number, HTMLElement>,
   buildContent: () => string,
@@ -264,6 +274,78 @@ describe('BrowserDomController and NavigatorController', () => {
     if (!clickDisabled.ok) {
       expect(clickDisabled.errorCode).toBe('ELEMENT_DISABLED');
     }
+  });
+
+  describe('real PageController disabled-control visibility', () => {
+    const disabledFixtures: Array<{ name: string; html: string }> = [
+      {
+        name: 'button inside <fieldset disabled>',
+        html: '<fieldset disabled><button id="target">Fieldset Save</button></fieldset>',
+      },
+      {
+        name: '<button inert>',
+        html: '<button id="target" inert>Inert Save</button>',
+      },
+      {
+        name: 'button inside <div inert>',
+        html: '<div inert><button id="target">Inert Child Save</button></div>',
+      },
+      {
+        name: 'button with pointer-events: none; cursor: not-allowed',
+        html: '<button id="target" style="pointer-events: none; cursor: not-allowed">Blocked Save</button>',
+      },
+    ];
+
+    for (const fixture of disabledFixtures) {
+      it(`shows ${fixture.name} in the snapshot and refuses clicks with ELEMENT_DISABLED`, async () => {
+        document.body.innerHTML = `<main>${fixture.html}</main>`;
+        for (const el of document.querySelectorAll<HTMLElement>('main, main *')) {
+          setLayoutBox(el);
+        }
+        const target = document.getElementById('target') as HTMLButtonElement;
+        const clickSpy = vi.fn();
+        target.addEventListener('click', clickSpy);
+
+        const controller = new BrowserDomController({ settleQuietMs: 0 });
+        controllersToDispose.push(controller);
+
+        const snap = await controller.inspectDom();
+        const content = snap.ok ? (snap.snapshot?.content ?? '') : '';
+        const index = findSnapshotIndex(content, 'target');
+        expect(index, `snapshot content:\n${content}`).toBeTypeOf('number');
+
+        const click = await controller.domAction({ op: 'click', index });
+        expect(click).toMatchObject({ ok: false, errorCode: 'ELEMENT_DISABLED' });
+        expect(clickSpy).not.toHaveBeenCalled();
+      });
+    }
+
+    it('does not annotate an enabled control whose id merely contains "disabled"', async () => {
+      document.body.innerHTML = '<main><button id="disabled-btn">Go</button></main>';
+      for (const el of document.querySelectorAll<HTMLElement>('main, main *')) {
+        setLayoutBox(el);
+      }
+      const controller = new BrowserDomController({ settleQuietMs: 0 });
+      controllersToDispose.push(controller);
+
+      const snap = await controller.inspectDom();
+      const line = snap.ok ? findSnapshotLine(snap.snapshot?.content ?? '', 'disabled-btn') : undefined;
+      expect(line).toBeDefined();
+      expect(line).not.toMatch(/\sdisabled=/);
+    });
+
+    it('annotates disabled=true on a disabled control whose id contains "disabled"', async () => {
+      document.body.innerHTML = '<main><button id="disabled-btn" disabled>Go</button></main>';
+      for (const el of document.querySelectorAll<HTMLElement>('main, main *')) {
+        setLayoutBox(el);
+      }
+      const controller = new BrowserDomController({ settleQuietMs: 0 });
+      controllersToDispose.push(controller);
+
+      const snap = await controller.inspectDom();
+      const line = snap.ok ? findSnapshotLine(snap.snapshot?.content ?? '', 'disabled-btn') : undefined;
+      expect(line).toMatch(/\sdisabled=true/);
+    });
   });
 
   it('dispatches keydown and keyup on press_key and avoids ignored activeElement', async () => {

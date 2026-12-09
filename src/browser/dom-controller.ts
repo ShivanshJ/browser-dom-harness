@@ -1,7 +1,6 @@
-import {
-  PageController,
-  getElementByIndex,
-  type BrowserState,
+import type {
+  BrowserState,
+  PageControllerConfig,
 } from '@page-agent/page-controller';
 import type {
   DomActionInput,
@@ -42,17 +41,31 @@ const DEFAULT_INCLUDE_ATTRIBUTES = [
   'href',
 ];
 
-const DISABLED_CONTROL_SELECTOR = [
-  'button[disabled]',
-  'input[disabled]',
-  'select[disabled]',
-  'textarea[disabled]',
-  '[aria-disabled="true"]',
-  'fieldset[disabled] button',
-  'fieldset[disabled] input',
-  'fieldset[disabled] select',
-  'fieldset[disabled] textarea',
+const DISABLEABLE_CONTROL_SELECTOR = [
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'a[href]',
+  '[role="button"]',
+  '[role="switch"]',
+  '[role="menuitem"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="tab"]',
+  '[role="option"]',
 ].join(', ');
+
+const DISABLED_ATTRIBUTE_KEY_PATTERN = /(?:^|\s)(?:disabled|aria-disabled)=/;
+const READONLY_ATTRIBUTE_KEY_PATTERN = /(?:^|\s)(?:readonly|aria-readonly)=/;
+
+type ToolFailure = Extract<ToolResult, { ok: false }>;
+
+const DISPOSED_ERROR = 'BrowserDomController has been disposed.';
+
+function disposedFailure(): ToolFailure {
+  return { ok: false, errorCode: 'ACTION_FAILED', error: DISPOSED_ERROR };
+}
 
 const KEY_CODE_MAP: Record<string, { code: string; keyCode: number }> = {
   Enter: { code: 'Enter', keyCode: 13 },
@@ -164,7 +177,7 @@ function collectDisabledElements(
   ignoredSet: ReadonlySet<Element>,
 ): Element[] {
   const whitelisted = new Set<Element>();
-  for (const candidate of queryAllSafe(doc, DISABLED_CONTROL_SELECTOR)) {
+  for (const candidate of queryAllSafe(doc, DISABLEABLE_CONTROL_SELECTOR)) {
     if (ignoredSet.has(candidate)) {
       continue;
     }
@@ -207,13 +220,12 @@ function resolveElementFromController(
     }
   }
 
+  // Real PageController keeps selectorMap private; read it structurally to avoid a runtime upstream import.
   const selectorMap = (controller as { selectorMap?: unknown }).selectorMap;
   if (selectorMap instanceof Map) {
-    try {
-      return getElementByIndex(selectorMap, index);
-    } catch {
-      return null;
-    }
+    const node: unknown = selectorMap.get(index);
+    const ref = (node as { ref?: unknown } | undefined)?.ref;
+    return ref instanceof HTMLElement ? ref : null;
   }
 
   return null;
@@ -256,13 +268,13 @@ function annotateBooleanControlAttributes(
       const extraAttrs: string[] = [];
       if (
         isElementDisabled(element).disabled &&
-        !/\b(?:disabled|aria-disabled)\b/.test(attrsPart)
+        !DISABLED_ATTRIBUTE_KEY_PATTERN.test(attrsPart)
       ) {
         extraAttrs.push('disabled=true');
       }
       if (
         isElementReadOnly(element).readOnly &&
-        !/\b(?:readonly|aria-readonly)\b/.test(attrsPart)
+        !READONLY_ATTRIBUTE_KEY_PATTERN.test(attrsPart)
       ) {
         extraAttrs.push('readonly=true');
       }
@@ -368,7 +380,9 @@ export class BrowserDomController {
   private readonly interactiveWhitelist: Element[] = [];
   private readonly syncedPageAgentIgnore = new Set<Element>();
   private readonly navigatorController: NavigatorController;
-  private readonly pageController: PageControllerLike;
+  private readonly pageControllerConfig: PageControllerConfig;
+  private pageController: PageControllerLike | null = null;
+  private pageControllerLoading: Promise<PageControllerLike> | null = null;
   private readonly handleBeforeUpdate = () => {
     this.refreshFilterLists();
   };
@@ -389,32 +403,26 @@ export class BrowserDomController {
       options.navigatorController ??
       new NavigatorController({ ignoreAttribute });
 
-    this.pageController =
-      options.pageController ??
-      new PageController({
-        interactiveBlacklist: this.interactiveBlacklist,
-        interactiveWhitelist: this.interactiveWhitelist,
-        includeAttributes: [...DEFAULT_INCLUDE_ATTRIBUTES],
-        enableMask: options.enableMask ?? false,
-        viewportExpansion: options.viewportExpansion ?? -1,
-      });
+    this.pageControllerConfig = {
+      interactiveBlacklist: this.interactiveBlacklist,
+      interactiveWhitelist: this.interactiveWhitelist,
+      includeAttributes: [...DEFAULT_INCLUDE_ATTRIBUTES],
+      enableMask: options.enableMask ?? false,
+      viewportExpansion: options.viewportExpansion ?? -1,
+    };
 
-    this.pageController.addEventListener?.(
-      'beforeUpdate',
-      this.handleBeforeUpdate,
-    );
+    if (options.pageController) {
+      this.attachPageController(options.pageController);
+    }
   }
 
   /**
    * Refreshes interactive lists and captures a fresh DOM snapshot.
    */
   async inspectDom(): Promise<ToolResult<{ url: string; title: string }>> {
-    if (this.disposed) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: 'BrowserDomController has been disposed.',
-      };
+    const unavailable = await this.ensureReady();
+    if (unavailable) {
+      return unavailable;
     }
 
     const prevHash = this.lastSnapshot?.hash;
@@ -442,12 +450,9 @@ export class BrowserDomController {
   async domAction(
     input: DomActionInput,
   ): Promise<ToolResult<{ op: DomActionOp; message: string }>> {
-    if (this.disposed) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: 'BrowserDomController has been disposed.',
-      };
+    const unavailable = await this.ensureReady();
+    if (unavailable) {
+      return unavailable;
     }
 
     switch (input.op) {
@@ -477,12 +482,9 @@ export class BrowserDomController {
   async navigate(
     path: string,
   ): Promise<ToolResult<{ path: string; url: string }>> {
-    if (this.disposed) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: 'BrowserDomController has been disposed.',
-      };
+    const unavailable = await this.ensureReady();
+    if (unavailable) {
+      return unavailable;
     }
 
     if (typeof path !== 'string' || !path.trim()) {
@@ -549,12 +551,9 @@ export class BrowserDomController {
     index: number,
     message: string,
   ): Promise<ToolResult<{ index: number; message: string }>> {
-    if (this.disposed) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: 'BrowserDomController has been disposed.',
-      };
+    const unavailable = await this.ensureReady();
+    if (unavailable) {
+      return unavailable;
     }
 
     if (!Number.isInteger(index)) {
@@ -605,23 +604,77 @@ export class BrowserDomController {
   }
 
   /**
-   * Cleans up NavigatorController overlays and disposes the underlying PageController.
+   * Cleans up NavigatorController overlays and disposes the underlying PageController (if one was ever created).
    */
   dispose(): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
-    this.pageController.removeEventListener?.(
-      'beforeUpdate',
-      this.handleBeforeUpdate,
-    );
     for (const element of this.syncedPageAgentIgnore) {
       element.removeAttribute('data-page-agent-ignore');
     }
     this.syncedPageAgentIgnore.clear();
     this.navigatorController.dispose();
-    this.pageController.dispose();
+    if (this.pageController) {
+      this.detachAndDisposePageController(this.pageController);
+      this.pageController = null;
+    }
+  }
+
+  private async ensureReady(): Promise<ToolFailure | null> {
+    if (this.disposed) {
+      return disposedFailure();
+    }
+    try {
+      await this.loadPageController();
+      return null;
+    } catch (error) {
+      if (this.disposed) {
+        return disposedFailure();
+      }
+      return {
+        ok: false,
+        errorCode: 'ACTION_FAILED',
+        error: `Failed to initialize PageController: ${toErrorMessage(error)}`,
+      };
+    }
+  }
+
+  /**
+   * Resolves the active PageController, lazily importing `@page-agent/page-controller` on first use so the
+   * package root stays importable in DOM-less runtimes. Concurrent callers share one in-flight load.
+   */
+  private loadPageController(): Promise<PageControllerLike> {
+    if (this.pageController) {
+      return Promise.resolve(this.pageController);
+    }
+    if (!this.pageControllerLoading) {
+      this.pageControllerLoading = import('@page-agent/page-controller')
+        .then(({ PageController }) => {
+          const created = new PageController(this.pageControllerConfig);
+          if (this.disposed) {
+            created.dispose();
+            throw new Error(DISPOSED_ERROR);
+          }
+          this.attachPageController(created);
+          return created;
+        })
+        .finally(() => {
+          this.pageControllerLoading = null;
+        });
+    }
+    return this.pageControllerLoading;
+  }
+
+  private attachPageController(controller: PageControllerLike): void {
+    this.pageController = controller;
+    controller.addEventListener?.('beforeUpdate', this.handleBeforeUpdate);
+  }
+
+  private detachAndDisposePageController(controller: PageControllerLike): void {
+    controller.removeEventListener?.('beforeUpdate', this.handleBeforeUpdate);
+    controller.dispose();
   }
 
   private async executeTargetedAction(
@@ -662,12 +715,13 @@ export class BrowserDomController {
 
     let actionResult: { success: boolean; message: string };
     try {
+      const pageController = await this.loadPageController();
       if (op === 'click') {
-        actionResult = await this.pageController.clickElement(index);
+        actionResult = await pageController.clickElement(index);
       } else if (op === 'input') {
-        actionResult = await this.pageController.inputText(index, input.value!);
+        actionResult = await pageController.inputText(index, input.value!);
       } else {
-        actionResult = await this.pageController.selectOption(
+        actionResult = await pageController.selectOption(
           index,
           input.value!,
         );
@@ -736,7 +790,8 @@ export class BrowserDomController {
 
     let actionResult: { success: boolean; message: string };
     try {
-      actionResult = await this.pageController.scroll({
+      const pageController = await this.loadPageController();
+      actionResult = await pageController.scroll({
         down: direction === 'down',
         numPages,
         index: input.index,
@@ -896,6 +951,9 @@ export class BrowserDomController {
   }
 
   private resolveSafeElement(index: number): HTMLElement | null {
+    if (!this.pageController) {
+      return null;
+    }
     const resolved = resolveElementFromController(this.pageController, index);
     if (!resolved) {
       return null;
@@ -949,8 +1007,9 @@ export class BrowserDomController {
   }
 
   private async captureSnapshot(): Promise<DomSnapshot> {
+    const pageController = await this.loadPageController();
     this.refreshFilterLists();
-    const state = await this.pageController.getBrowserState();
+    const state = await pageController.getBrowserState();
     const content = annotateBooleanControlAttributes(state.content, (idx) =>
       this.resolveSafeElement(idx),
     );
