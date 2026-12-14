@@ -97,14 +97,38 @@ export interface ExecutedCall {
 }
 
 const NON_REPLAYABLE_TOOLS = new Set(['call_api']);
+const NON_CACHEABLE_ERRORS = new Set(['LOOP_DETECTED', 'BLOCKED_BY_HOOK']);
+const ACTION_TOOLS = new Set(['dom_action', 'navigate']);
 
 /**
  * Turns a successful run into replayable steps. Returns null when the run should not be cached:
- * it only read things (answers go stale), called an API, or tripped the loop guard.
+ * it only read things (answers go stale), called an API, tripped a guard, or ended with an
+ * unrecovered action failure.
  */
 export function buildCachedSteps(executed: readonly ExecutedCall[]): CachedStep[] | null {
   if (executed.some(({ call }) => NON_REPLAYABLE_TOOLS.has(call.name))) return null;
-  if (executed.some(({ result }) => !result.ok && result.errorCode === 'LOOP_DETECTED')) return null;
+  if (executed.some(({ result }) => !result.ok && NON_CACHEABLE_ERRORS.has(result.errorCode))) {
+    return null;
+  }
+
+  let lastActionIndex = -1;
+  let lastProgressIndex = -1;
+  for (let i = 0; i < executed.length; i++) {
+    const { call, result } = executed[i];
+    if (!ACTION_TOOLS.has(call.name)) continue;
+    lastActionIndex = i;
+    if (result.ok && result.changed !== false) {
+      lastProgressIndex = i;
+    }
+  }
+  if (lastActionIndex === -1 || lastProgressIndex === -1) return null;
+  // Refuse to cache runs where any action failed after the last successful progress step.
+  for (let i = lastProgressIndex + 1; i <= lastActionIndex; i++) {
+    const { call, result } = executed[i];
+    if (ACTION_TOOLS.has(call.name) && !result.ok) {
+      return null;
+    }
+  }
 
   const steps: CachedStep[] = [];
   for (const { call, result } of executed) {
@@ -120,7 +144,7 @@ export function buildCachedSteps(executed: readonly ExecutedCall[]): CachedStep[
     if (element) {
       const { state, ...locator } = element;
       steps.push({ tool: 'dom_action', args, locator, expectedState: state });
-    } else if (args.op === 'scroll' || args.op === 'press_key') {
+    } else if (args.op === 'scroll' || args.op === 'press_key' || args.op === 'wait') {
       steps.push({ tool: 'dom_action', args });
     }
   }

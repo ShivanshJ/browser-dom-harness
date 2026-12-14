@@ -59,13 +59,62 @@ interface RunSession {
   executed: ExecutedCall[];
   cacheKey: string | null;
   currentUrl?: string;
+  lastSnapshotContent?: string;
   signal?: AbortSignal;
   turns: number;
   lastReply: string;
 }
 
+const SNAPSHOT_COMPACT_LINE = /^\s*\*?\[(\d+)\]\s+([a-zA-Z0-9_-]+)(?:\s+"([^"]*)")?/;
+const SNAPSHOT_RAW_LINE = /^\s*\*?\[(\d+)\]<([a-zA-Z0-9_-]+)\b([^>]*)>/;
+const MAJOR_DOM_SHIFT_RATIO = 0.3;
+
+function parseSnapshotIndexMap(content?: string): Map<number, string> {
+  const map = new Map<number, string>();
+  if (!content) return map;
+  for (const line of content.split('\n')) {
+    const raw = SNAPSHOT_RAW_LINE.exec(line);
+    if (raw) {
+      const idMatch = /\b(?:id|aria-label|name)=([^\s/>]+)/.exec(raw[3]);
+      map.set(Number(raw[1]), idMatch ? `<${raw[2]} ${idMatch[1]}>` : `<${raw[2]}>`);
+      continue;
+    }
+    const compact = SNAPSHOT_COMPACT_LINE.exec(line);
+    if (compact) {
+      const name = compact[3] !== undefined ? ` "${compact[3]}"` : '';
+      map.set(Number(compact[1]), `${compact[2]}${name}`);
+    }
+  }
+  return map;
+}
+
+function hasMajorTopologyShift(
+  before: ReadonlyMap<number, string>,
+  after: ReadonlyMap<number, string>,
+): boolean {
+  if (before.size === 0 || after.size === 0) return false;
+  let changed = 0;
+  for (const [idx, identity] of before) {
+    if (after.get(idx) !== identity) {
+      changed += 1;
+    }
+  }
+  return changed / before.size >= MAJOR_DOM_SHIFT_RATIO;
+}
+
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
+}
+
+function isIndexDependentCall(call: ToolCall): boolean {
+  if (call.name !== 'dom_action' && call.name !== 'highlight') {
+    return false;
+  }
+  return typeof call.arguments?.index === 'number';
+}
+
+function isDomMutatingTool(call: ToolCall): boolean {
+  return call.name === 'dom_action' || call.name === 'navigate';
 }
 
 function buildInitialConversation(
@@ -167,9 +216,10 @@ export class BrowserDomHarness {
       conversation: buildInitialConversation(userMessage, options?.history),
       toolHistory: [],
       executed: [],
-      cacheKey: this.config.actionCache
-        ? (this.config.actionCache.key ?? defaultCacheKey)(userMessage, options?.currentUrl)
-        : null,
+      cacheKey:
+        this.config.actionCache && (!options?.history || options.history.length === 0)
+          ? (this.config.actionCache.key ?? defaultCacheKey)(userMessage, options?.currentUrl)
+          : null,
       currentUrl: options?.currentUrl,
       signal: options?.signal,
       turns: 0,
@@ -238,11 +288,45 @@ export class BrowserDomHarness {
         return this.finishRun(session, 'completed', content);
       }
 
+      const baselineMap = parseSnapshotIndexMap(session.lastSnapshotContent);
+      const baselineUrl = session.currentUrl;
+      let currentMap = baselineMap;
+      let batchInvalidatedBy: string | null = null;
       for (const call of response.toolCalls) {
         if (session.signal?.aborted) {
           return this.finishRun(session, 'aborted');
         }
-        await this.executeToolCall(session, turn, call);
+        if (isIndexDependentCall(call)) {
+          const targetIdx = call.arguments.index as number;
+          const beforeIdentity = baselineMap.get(targetIdx);
+          const afterIdentity = currentMap.get(targetIdx);
+          const targetShifted =
+            beforeIdentity !== undefined && beforeIdentity !== afterIdentity;
+          const skipReason =
+            batchInvalidatedBy ??
+            (targetShifted
+              ? `index [${targetIdx}] shifted after an earlier action in this turn (was ${beforeIdentity}, now ${afterIdentity ?? 'absent'})`
+              : null);
+          if (skipReason) {
+            this.recordStaleBatchSkip(session, turn, call, skipReason);
+            continue;
+          }
+        }
+        const outcome = await this.executeToolCall(session, turn, call);
+        if (outcome.snapshot?.content) {
+          session.lastSnapshotContent = outcome.snapshot.content;
+          currentMap = parseSnapshotIndexMap(outcome.snapshot.content);
+        }
+        if (isDomMutatingTool(call)) {
+          if (!outcome.ok) {
+            batchInvalidatedBy = `an earlier ${call.name} in this turn failed (${outcome.errorCode})`;
+          } else if (
+            (baselineUrl && session.currentUrl && session.currentUrl !== baselineUrl) ||
+            hasMajorTopologyShift(baselineMap, currentMap)
+          ) {
+            batchInvalidatedBy = `an earlier ${call.name} in this turn changed the page layout, invalidating element indices`;
+          }
+        }
         if (session.signal?.aborted) {
           return this.finishRun(session, 'aborted');
         }
@@ -333,11 +417,34 @@ export class BrowserDomHarness {
     return this.config.transformContext ? this.config.transformContext(messages) : messages;
   }
 
+  private recordStaleBatchSkip(
+    session: RunSession,
+    turn: number,
+    call: ToolCall,
+    reason: string,
+  ): void {
+    this.emit({ type: 'tool_call', turn, call });
+    const result: ToolResult = {
+      ok: false,
+      errorCode: 'STALE_SNAPSHOT',
+      error: `Skipped: ${reason}. Use the latest snapshot already returned above before acting.`,
+      changed: false,
+    };
+    session.executed.push({ call, result });
+    this.emit({ type: 'tool_result', turn, call, result });
+    session.conversation.push({
+      role: 'tool',
+      toolCallId: call.id,
+      toolName: call.name,
+      content: JSON.stringify(result),
+    });
+  }
+
   private async executeToolCall(
     session: RunSession,
     turn: number,
     call: ToolCall,
-  ): Promise<void> {
+  ): Promise<ToolResult> {
     this.emit({ type: 'tool_call', turn, call });
 
     const argsKey = canonicalizeArgs(call.arguments ?? {});
@@ -370,6 +477,7 @@ export class BrowserDomHarness {
       toolName: call.name,
       content: JSON.stringify(messagePayload),
     });
+    return rawResult;
   }
 
   private async runWithBeforeHook(
