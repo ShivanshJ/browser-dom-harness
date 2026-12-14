@@ -29,7 +29,7 @@ export class NavigatorController {
    * Highlights a target element with a spotlight border and floating tooltip message.
    */
   highlight(
-    element: HTMLElement,
+    element: Element,
     message: string,
     options?: { durationMs?: number },
   ): void {

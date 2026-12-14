@@ -10,9 +10,12 @@
  */
 import { isElementDisabled, isElementReadOnly } from './actionability.js';
 import {
+  isContentEditableElement,
   readAssociatedLabelText,
   readElementLabel,
   readLabelledByText,
+  readVisualSelectionState,
+  resolveLabelControl,
 } from './element-state.js';
 
 /** page-controller prefixes elements that appeared since the last snapshot with `*`. */
@@ -42,7 +45,7 @@ const TAG_ROLES: Record<string, string> = {
   img: 'img',
 };
 
-export function computeRole(element: HTMLElement): string {
+export function computeRole(element: Element): string {
   const explicit = element.getAttribute('role')?.trim().split(/\s+/)[0];
   if (explicit) {
     return explicit;
@@ -55,7 +58,7 @@ export function computeRole(element: HTMLElement): string {
   if (tag === 'a' && !element.hasAttribute('href')) {
     return 'generic';
   }
-  return TAG_ROLES[tag] ?? (element.isContentEditable ? 'textbox' : tag);
+  return TAG_ROLES[tag] ?? (isContentEditableElement(element) ? 'textbox' : tag);
 }
 
 function quote(text: string): string {
@@ -70,7 +73,7 @@ function triState(value: string | null, yes: string, no: string): string | null 
   return null;
 }
 
-function collectStates(element: HTMLElement): string[] {
+function collectStates(element: Element): string[] {
   const states: string[] = [];
   const isNativeToggle =
     element instanceof HTMLInputElement && (element.type === 'checkbox' || element.type === 'radio');
@@ -80,14 +83,28 @@ function collectStates(element: HTMLElement): string[] {
       ? 'checked'
       : 'unchecked'
     : triState(element.getAttribute('aria-checked'), 'checked', 'unchecked');
+  const ariaSelected = element.getAttribute('aria-selected') === 'true';
+  const ariaCurrent = Boolean(
+    element.getAttribute('aria-current') && element.getAttribute('aria-current') !== 'false',
+  );
+  const visualSelection = readVisualSelectionState(element);
+  const visualState =
+    visualSelection === 'selected'
+      ? ariaSelected || checked === 'checked'
+        ? null
+        : 'selected'
+      : visualSelection === 'active'
+        ? ariaCurrent || ariaSelected
+          ? null
+          : 'active'
+        : null;
   const candidates = [
     checked,
     triState(element.getAttribute('aria-pressed'), 'pressed', 'not-pressed'),
     triState(element.getAttribute('aria-expanded'), 'expanded', 'collapsed'),
-    element.getAttribute('aria-selected') === 'true' ? 'selected' : null,
-    element.getAttribute('aria-current') && element.getAttribute('aria-current') !== 'false'
-      ? 'current'
-      : null,
+    ariaSelected ? 'selected' : null,
+    ariaCurrent ? 'current' : null,
+    visualState,
     isElementDisabled(element).disabled ? 'disabled' : null,
     isElementReadOnly(element).readOnly ? 'readonly' : null,
     element.hasAttribute('required') || element.getAttribute('aria-required') === 'true'
@@ -100,7 +117,7 @@ function collectStates(element: HTMLElement): string[] {
   return states;
 }
 
-function readFieldValue(element: HTMLElement): string | null {
+function readFieldValue(element: Element): string | null {
   if (element instanceof HTMLSelectElement) {
     return element.selectedOptions[0]?.textContent?.trim() ?? element.value;
   }
@@ -113,10 +130,17 @@ function readFieldValue(element: HTMLElement): string | null {
   if (element instanceof HTMLTextAreaElement) {
     return element.value;
   }
+  const valueNow = element.getAttribute('aria-valuenow');
+  if (valueNow !== null) {
+    return valueNow;
+  }
+  if (isContentEditableElement(element)) {
+    return (element.textContent ?? '').replace(/\s+/g, ' ').trim();
+  }
   return null;
 }
 
-function readFieldName(element: HTMLElement): string {
+function readFieldName(element: Element): string {
   return (
     readLabelledByText(element) ||
     element.getAttribute('aria-label')?.trim() ||
@@ -140,28 +164,67 @@ const CONTAINER_ROLES = new Set([
   'banner', 'complementary', 'contentinfo', 'tabpanel', 'presentation', 'none',
 ]);
 
-function readContainerName(element: HTMLElement): string {
+function readContainerName(element: Element): string {
   return element.getAttribute('aria-label')?.trim() || element.getAttribute('title')?.trim() || '';
 }
 
-export function computeAccessibleName(element: HTMLElement, role = computeRole(element)): string {
+export function computeAccessibleName(element: Element, role = computeRole(element)): string {
   if (FIELD_ROLES.has(role)) return readFieldName(element);
   return CONTAINER_ROLES.has(role) ? readContainerName(element) : readElementLabel(element);
+}
+
+const MAX_SELECT_OPTIONS = 10;
+const MAX_SELECT_OPTIONS_CHARS = 120;
+
+function formatSelectOptions(select: HTMLSelectElement): string | null {
+  const labels = Array.from(select.options)
+    .map((opt) => (opt.textContent ?? opt.value).replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (labels.length === 0) return null;
+
+  const shown: string[] = [];
+  let charCount = 0;
+  for (const label of labels) {
+    if (shown.length >= MAX_SELECT_OPTIONS) break;
+    const nextLen = charCount + (shown.length > 0 ? 3 : 0) + label.length;
+    if (shown.length > 0 && nextLen > MAX_SELECT_OPTIONS_CHARS) break;
+    shown.push(label);
+    charCount = nextLen;
+  }
+  const remaining = labels.length - shown.length;
+  const suffix = remaining > 0 ? ` | +${remaining} more` : '';
+  return `options=[${shown.join(' | ')}${suffix}]`;
 }
 
 /**
  * One compact line for an element: `role "name" state… value="…"`.
  */
-export function describeCompactElement(element: HTMLElement): string {
+export function describeCompactElement(element: Element): string {
   const role = computeRole(element);
   const isField = FIELD_ROLES.has(role);
   const name = computeAccessibleName(element, role);
   const parts = [role];
   if (name) parts.push(quote(name));
-  parts.push(...collectStates(element));
+  const states = collectStates(element);
+  parts.push(...states);
+  const title = element.getAttribute('title')?.replace(/\s+/g, ' ').trim();
+  if (title && title !== name && (states.includes('disabled') || title.length > name.length)) {
+    parts.push(`title=${quote(title)}`);
+  }
   if (isField) {
     const value = readFieldValue(element);
     parts.push(value ? `value=${quote(value)}` : 'empty');
+    if (element instanceof HTMLSelectElement) {
+      const optionsText = formatSelectOptions(element);
+      if (optionsText) parts.push(optionsText);
+    }
+    if (role === 'slider') {
+      const min = element.getAttribute('aria-valuemin') ?? element.getAttribute('min');
+      const max = element.getAttribute('aria-valuemax') ?? element.getAttribute('max');
+      if (min !== null && max !== null) {
+        parts.push(`(${min}..${max})`);
+      }
+    }
   }
   if (role === 'link') {
     const href = element.getAttribute('href');
@@ -170,14 +233,87 @@ export function describeCompactElement(element: HTMLElement): string {
   return parts.join(' ');
 }
 
-/**
- * Rewrites page-controller's indexed HTML-ish lines into compact accessibility lines while keeping
- * indices, indentation (hierarchy), and the surrounding plain-text context untouched.
- * Entries whose element cannot be resolved are kept raw so nothing is silently dropped.
- */
-export function compactSnapshotContent(
+function extractBlockInnerLines(blockLines: readonly string[]): string[] {
+  if (blockLines.length <= 1) return [];
+  const out: string[] = [];
+  for (let i = 0; i < blockLines.length; i++) {
+    let line = blockLines[i];
+    if (i === 0) {
+      const gt = line.indexOf('>');
+      if (gt === -1) continue;
+      line = line.slice(gt + 1);
+    }
+    if (i === blockLines.length - 1) {
+      line = line.replace(/\/>\s*$/, '');
+    }
+    const trimmed = line.replace(/\s+/g, ' ').trim();
+    if (trimmed) out.push(trimmed);
+  }
+  return out;
+}
+
+function extractTableRowSummaries(element: Element): string[] {
+  const table =
+    element.tagName === 'TABLE' ? element : element.querySelector('table');
+  if (!table) return [];
+  const rows: string[] = [];
+  for (const tr of Array.from(table.querySelectorAll('tr'))) {
+    if (tr.getAttribute('aria-hidden') === 'true') continue;
+    const cells = Array.from(tr.children)
+      .filter((cell) => cell.tagName === 'TH' || cell.tagName === 'TD')
+      .map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    if (cells.length > 0) {
+      rows.push(cells.join(' | '));
+    }
+  }
+  return rows;
+}
+
+const DATA_CONTAINER_TAGS = new Set([
+  'DIV',
+  'TABLE',
+  'TBODY',
+  'SECTION',
+  'MAIN',
+  'UL',
+  'OL',
+  'ARTICLE',
+  'ASIDE',
+]);
+
+function formatContainerDataLines(
+  element: Element,
+  blockLines: readonly string[],
+  indent: string,
+  full: boolean,
+): string[] {
+  const role = computeRole(element);
+  if (!DATA_CONTAINER_TAGS.has(element.tagName) && !CONTAINER_ROLES.has(role)) {
+    return [];
+  }
+  const tableRows = extractTableRowSummaries(element);
+  const dataLines = tableRows.length > 0 ? tableRows : extractBlockInnerLines(blockLines);
+  if (dataLines.length < 2) return [];
+
+  const childIndent = `${indent}\t`;
+  if (full) {
+    return dataLines.map((line) => `${childIndent}${line}`);
+  }
+  // In compact mode, show the shape (header + first sample row) so the agent knows what data exists.
+  const previewCount = Math.min(2, dataLines.length);
+  const out = dataLines.slice(0, previewCount).map((line) => `${childIndent}${line}`);
+  const hidden = dataLines.length - previewCount;
+  if (hidden > 0) {
+    out.push(`${childIndent}… (+${hidden} more rows; call get_full_page to inspect all)`);
+  }
+  return out;
+}
+
+function formatSnapshotContent(
   content: string,
-  resolveElement: (index: number) => HTMLElement | null,
+  resolveElement: (index: number) => Element | null,
+  full: boolean,
 ): string {
   const lines = content.split('\n');
   const out: string[] = [];
@@ -193,17 +329,50 @@ export function compactSnapshotContent(
       end++;
     }
     const element = resolveElement(Number(start[2]));
-    if (element instanceof HTMLLabelElement && element.control) {
+    if (element instanceof HTMLLabelElement && resolveLabelControl(element)) {
       // The labelled field below carries the label text as its name; the label line is noise.
       i = end;
       continue;
     }
     if (element) {
-      out.push(`${start[1]}[${start[2]}] ${describeCompactElement(element)}`);
+      const prefix = start[1];
+      const indent = prefix.replace(/\*$/, '');
+      out.push(`${prefix}[${start[2]}] ${describeCompactElement(element)}`);
+      const extraLines = formatContainerDataLines(
+        element,
+        lines.slice(i, end + 1),
+        indent,
+        full,
+      );
+      if (extraLines.length > 0) {
+        out.push(...extraLines);
+      }
     } else {
       out.push(...lines.slice(i, end + 1));
     }
     i = end;
   }
   return out.join('\n');
+}
+
+/**
+ * Rewrites page-controller's indexed HTML-ish lines into compact accessibility lines while keeping
+ * indices, indentation (hierarchy), and a short data-shape preview for multi-row containers.
+ */
+export function compactSnapshotContent(
+  content: string,
+  resolveElement: (index: number) => Element | null,
+): string {
+  return formatSnapshotContent(content, resolveElement, false);
+}
+
+/**
+ * Full-detail snapshot: keeps compact indexed controls while expanding all text/table rows inside
+ * multi-row containers so the agent can inspect or filter every record on screen.
+ */
+export function fullSnapshotContent(
+  content: string,
+  resolveElement: (index: number) => Element | null,
+): string {
+  return formatSnapshotContent(content, resolveElement, true);
 }

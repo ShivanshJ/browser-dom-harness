@@ -9,16 +9,16 @@ const FORM_CONTROL_TAGS = new Set([
   'OPTION',
 ]);
 const READONLY_SENSITIVE_OPS = new Set<DomActionOp>(['input', 'select']);
-const OCCLUSION_SENSITIVE_OPS = new Set<DomActionOp>(['click', 'input', 'select']);
+const OCCLUSION_SENSITIVE_OPS = new Set<DomActionOp>(['click', 'input', 'select', 'hover']);
 const MAX_LABEL_LENGTH = 40;
 
-function getParentChainElement(element: Element): HTMLElement | null {
+function getParentChainElement(element: Element): Element | null {
   if (element.parentElement) {
     return element.parentElement;
   }
   const root = element.getRootNode?.();
   if (typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot) {
-    return root.host instanceof HTMLElement ? root.host : null;
+    return root.host instanceof Element ? root.host : null;
   }
   return null;
 }
@@ -32,7 +32,7 @@ function findFirstChildLegend(fieldset: Element): Element | null {
   return null;
 }
 
-function isInsideDisabledFieldset(element: HTMLElement): boolean {
+function isInsideDisabledFieldset(element: Element): boolean {
   if (!FORM_CONTROL_TAGS.has(element.tagName)) {
     return false;
   }
@@ -50,8 +50,8 @@ function isInsideDisabledFieldset(element: HTMLElement): boolean {
   return false;
 }
 
-function hasInertAncestorOrSelf(element: HTMLElement): boolean {
-  let current: HTMLElement | null = element;
+function hasInertAncestorOrSelf(element: Element): boolean {
+  let current: Element | null = element;
   while (current) {
     if (
       current.hasAttribute('inert') ||
@@ -74,7 +74,7 @@ function getComputedPointerEvents(element: Element): string {
   return win.getComputedStyle(element).pointerEvents?.trim().toLowerCase() ?? '';
 }
 
-function hasPointerEventsNone(element: HTMLElement): {
+function hasPointerEventsNone(element: Element): {
   blocked: boolean;
   inherited: boolean;
 } {
@@ -133,14 +133,14 @@ function describeAnyElement(element: Element): string {
 /**
  * Formats a concise human- and LLM-readable element summary for error reporting.
  */
-export function describeElement(element: HTMLElement): string {
+export function describeElement(element: Element): string {
   return describeAnyElement(element);
 }
 
 /**
  * Checks whether an element is disabled via native attributes, ARIA, disabled fieldset, inert, or pointer-events.
  */
-export function isElementDisabled(element: HTMLElement): {
+export function isElementDisabled(element: Element): {
   disabled: boolean;
   reason?: string;
 } {
@@ -187,7 +187,7 @@ export function isElementDisabled(element: HTMLElement): {
 /**
  * Checks whether an element is marked read-only via native readonly or aria-readonly="true".
  */
-export function isElementReadOnly(element: HTMLElement): {
+export function isElementReadOnly(element: Element): {
   readOnly: boolean;
   reason?: string;
 } {
@@ -205,10 +205,47 @@ export function isElementReadOnly(element: HTMLElement): {
   return { readOnly: false };
 }
 
+function isHarnessIgnored(element: Element): boolean {
+  return (
+    element.closest?.('[data-dom-harness-ignore]:not([data-dom-harness-ignore="false"])') !== null
+  );
+}
+
+function getVisibleHitTarget(
+  element: Element,
+  centerX: number,
+  centerY: number,
+): Element | null {
+  const doc = element.ownerDocument;
+  const root = element.getRootNode?.();
+  if (typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot) {
+    if (typeof root.elementsFromPoint === 'function') {
+      const stack = root.elementsFromPoint(centerX, centerY);
+      const visible = stack.find((el) => !isHarnessIgnored(el));
+      if (visible) return visible;
+    }
+    if (typeof root.elementFromPoint === 'function') {
+      const hit = root.elementFromPoint(centerX, centerY);
+      return hit && !isHarnessIgnored(hit) ? hit : null;
+    }
+  }
+  if (doc && typeof doc.elementsFromPoint === 'function') {
+    const stack = doc.elementsFromPoint(centerX, centerY);
+    if (stack.length > 0) {
+      return stack.find((el) => !isHarnessIgnored(el)) ?? null;
+    }
+  }
+  if (doc && typeof doc.elementFromPoint === 'function') {
+    const hit = doc.elementFromPoint(centerX, centerY);
+    return hit && !isHarnessIgnored(hit) ? hit : null;
+  }
+  return null;
+}
+
 /**
  * Checks whether an element with a non-zero bounding box is covered by another element at its center point.
  */
-export function isElementOccluded(element: HTMLElement): {
+export function isElementOccluded(element: Element): {
   occluded: boolean;
   blockerDescription?: string;
 } {
@@ -234,18 +271,7 @@ export function isElementOccluded(element: HTMLElement): {
     return { occluded: false };
   }
 
-  const root = element.getRootNode?.();
-  let hitTarget: Element | null = null;
-  if (
-    typeof ShadowRoot !== 'undefined' &&
-    root instanceof ShadowRoot &&
-    typeof root.elementFromPoint === 'function'
-  ) {
-    hitTarget = root.elementFromPoint(centerX, centerY);
-  } else if (doc && typeof doc.elementFromPoint === 'function') {
-    hitTarget = doc.elementFromPoint(centerX, centerY);
-  }
-
+  const hitTarget = getVisibleHitTarget(element, centerX, centerY);
   if (!hitTarget) {
     return { occluded: false };
   }
@@ -268,7 +294,7 @@ export function isElementOccluded(element: HTMLElement): {
 
 function formatActionPrefix(
   op: DomActionOp,
-  element: HTMLElement,
+  element: Element,
   index?: number,
 ): string {
   const indexPart = index !== undefined ? `element [${index}]` : 'element';
@@ -279,7 +305,7 @@ function formatActionPrefix(
  * Evaluates pre-action actionability guards and returns a structured failure code when an element cannot be acted upon.
  */
 export function checkActionability(
-  element: HTMLElement | null | undefined,
+  element: Element | null | undefined,
   op: DomActionOp,
   index?: number,
 ):

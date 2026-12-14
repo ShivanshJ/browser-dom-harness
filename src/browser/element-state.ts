@@ -10,9 +10,28 @@ const STATE_ATTRIBUTES = [
   'aria-selected',
   'aria-expanded',
   'aria-current',
+  'aria-valuenow',
 ] as const;
 
 const SINGLE_CHOICE_ROLES = new Set(['radio', 'menuitemradio', 'tab', 'option']);
+
+const LABEL_CONTROL_ROLES = new Set([
+  'textbox',
+  'searchbox',
+  'combobox',
+  'spinbutton',
+  'slider',
+  'switch',
+  'checkbox',
+  'radio',
+  'listbox',
+]);
+
+const NESTED_FORM_CONTROL_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="combobox"], [role="textbox"], [role="slider"], [role="switch"]';
+
+const SELECTED_CLASSES = ['selected', 'is-selected', 'in-range'] as const;
+const ACTIVE_CLASSES = ['active', 'is-active', 'current', 'is-current'] as const;
 
 const MAX_LABEL_LENGTH = 80;
 
@@ -48,20 +67,90 @@ function readVisibleText(element: Element): string {
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-export function readLabelledByText(element: HTMLElement): string {
+export function readLabelledByText(element: Element): string {
   const labelledBy = element.getAttribute('aria-labelledby');
   if (!labelledBy) {
     return '';
   }
   return labelledBy
     .split(/\s+/)
-    .map((id) => element.ownerDocument.getElementById(id)?.textContent ?? '')
+    .map((id) => element.ownerDocument?.getElementById(id)?.textContent ?? '')
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-export function readAssociatedLabelText(element: HTMLElement): string {
+export function isContentEditableElement(element: Element): boolean {
+  if ((element as HTMLElement).isContentEditable) {
+    return true;
+  }
+  const attr = element.getAttribute('contenteditable');
+  return attr !== null && attr.toLowerCase() !== 'false';
+}
+
+export function isLabelableInteractiveControl(element: Element | null): element is Element {
+  if (!element) {
+    return false;
+  }
+  const tag = element.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+    return true;
+  }
+  if (isContentEditableElement(element)) {
+    return true;
+  }
+  const role = element.getAttribute('role')?.trim().split(/\s+/)[0];
+  return Boolean(role && LABEL_CONTROL_ROLES.has(role));
+}
+
+function isUnassociatedLabel(element: Element | null): element is HTMLLabelElement {
+  if (!(element instanceof HTMLLabelElement)) {
+    return false;
+  }
+  if (element.hasAttribute('for') && element.getAttribute('for')?.trim()) {
+    return false;
+  }
+  if (element.control) {
+    return false;
+  }
+  if (element.querySelector(NESTED_FORM_CONTROL_SELECTOR)) {
+    return false;
+  }
+  return true;
+}
+
+export function resolveLabelControl(label: HTMLLabelElement): Element | null {
+  if (label.control) {
+    return label.control;
+  }
+  if (!isUnassociatedLabel(label)) {
+    return null;
+  }
+  const next = label.nextElementSibling;
+  return isLabelableInteractiveControl(next) ? next : null;
+}
+
+export function readVisualSelectionState(element: Element): 'selected' | 'active' | null {
+  const dataState = element.getAttribute('data-state')?.trim().toLowerCase();
+  if (
+    element.getAttribute('data-selected') === 'true' ||
+    dataState === 'selected' ||
+    dataState === 'checked' ||
+    SELECTED_CLASSES.some((cls) => element.classList.contains(cls))
+  ) {
+    return 'selected';
+  }
+  if (
+    element.getAttribute('data-active') === 'true' ||
+    dataState === 'active' ||
+    ACTIVE_CLASSES.some((cls) => element.classList.contains(cls))
+  ) {
+    return 'active';
+  }
+  return null;
+}
+
+export function readAssociatedLabelText(element: Element): string {
   const labels = (element as HTMLInputElement).labels;
   if (labels && labels.length > 0) {
     const joined = Array.from(labels)
@@ -85,13 +174,40 @@ export function readAssociatedLabelText(element: HTMLElement): string {
     }
   }
   const wrapping = element.closest('label');
-  return wrapping ? readVisibleText(wrapping) : '';
+  if (wrapping) {
+    const text = readVisibleText(wrapping);
+    if (text) {
+      return text;
+    }
+  }
+  if (isLabelableInteractiveControl(element)) {
+    const prev = element.previousElementSibling;
+    if (isUnassociatedLabel(prev)) {
+      const text = readVisibleText(prev);
+      if (text) {
+        return text;
+      }
+    }
+    const parent = element.parentElement;
+    if (
+      parent &&
+      parent.firstElementChild !== element &&
+      isUnassociatedLabel(parent.firstElementChild) &&
+      parent.firstElementChild.nextElementSibling === element
+    ) {
+      const text = readVisibleText(parent.firstElementChild);
+      if (text) {
+        return text;
+      }
+    }
+  }
+  return '';
 }
 
 /**
  * Best-effort accessible name shared by snapshots, target verification, and effect messages.
  */
-export function readElementLabel(element: HTMLElement): string {
+export function readElementLabel(element: Element): string {
   const candidates = [
     readLabelledByText(element),
     element.getAttribute('aria-label'),
@@ -104,7 +220,7 @@ export function readElementLabel(element: HTMLElement): string {
     element.id,
   ];
   for (const candidate of candidates) {
-    const text = candidate?.replace(/\s+/g, ' ').trim();
+    const text = typeof candidate === 'string' ? candidate.replace(/\s+/g, ' ').trim() : '';
     if (text) {
       return truncate(text);
     }
@@ -112,7 +228,7 @@ export function readElementLabel(element: HTMLElement): string {
   return '';
 }
 
-export function readElementState(element: HTMLElement): ElementState {
+export function readElementState(element: Element): ElementState {
   const state: ElementState = {};
   for (const attribute of STATE_ATTRIBUTES) {
     const value = element.getAttribute(attribute);
@@ -131,6 +247,23 @@ export function readElementState(element: HTMLElement): ElementState {
     element instanceof HTMLSelectElement
   ) {
     state.value = element.value;
+  } else if (isContentEditableElement(element)) {
+    state.value = (element.textContent ?? '').replace(/\s+/g, ' ').trim();
+  }
+  const visualSelection = readVisualSelectionState(element);
+  if (
+    visualSelection === 'selected' &&
+    state['aria-selected'] === undefined &&
+    state['aria-checked'] === undefined &&
+    state.checked === undefined
+  ) {
+    state.selected = 'true';
+  } else if (
+    visualSelection === 'active' &&
+    state['aria-current'] === undefined &&
+    state['aria-selected'] === undefined
+  ) {
+    state.active = 'true';
   }
   return state;
 }
@@ -139,7 +272,7 @@ export function readElementState(element: HTMLElement): ElementState {
  * Radios, tabs, and options are single-choice: clicking one that is already selected never
  * changes anything, so the harness reports it instead of letting the model "toggle" it again.
  */
-export function isAlreadySelectedChoice(element: HTMLElement): boolean {
+export function isAlreadySelectedChoice(element: Element): boolean {
   const role = element.getAttribute('role') ?? '';
   const isNativeRadio = element instanceof HTMLInputElement && element.type === 'radio';
   if (!SINGLE_CHOICE_ROLES.has(role) && !isNativeRadio) {
