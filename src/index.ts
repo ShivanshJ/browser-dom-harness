@@ -1,9 +1,7 @@
 export type {
+  ActedElement,
   ApiActionHandler,
-  AppMap,
-  AppMapAction,
-  AppMapPage,
-  AppMapSurface,
+  ElementLocator,
   BrowserToolName,
   ChatMessage,
   DomActionInput,
@@ -22,6 +20,7 @@ export type {
   ToolTransport,
 } from './core/types.js';
 
+export { filterSnapshotContent } from './core/snapshot-filter.js';
 export { buildStaticSystemPrompt, buildTurnContextMessage } from './core/prompt.js';
 export {
   canonicalizeArgs,
@@ -36,11 +35,6 @@ export {
   type HarnessConfig,
 } from './core/loop.js';
 
-export {
-  inspectPage,
-  searchMap,
-  type MapSearchMatch,
-} from './tools/map-tools.js';
 export { executeApiAction } from './tools/api-tool.js';
 export { PlanManager } from './tools/plan-tool.js';
 export { executeBrowserToolValidated } from './tools/browser-tools.js';
@@ -79,3 +73,17 @@ export {
   OpenAiCompatibleClient,
   type OpenAiClientConfig,
 } from './llm/openai-client.js';
+export {
+  detectProviderFromApiKey,
+  type DetectedProvider,
+} from './llm/provider-detect.js';
+export {
+  LocalStorageActionCache,
+  MemoryActionCache,
+  defaultCacheKey,
+  type ActionCacheConfig,
+  type ActionCacheStore,
+  type CachedRun,
+  type CachedStep,
+} from './core/action-cache.js';
+export { compactSnapshotContent, describeCompactElement } from './browser/compact-snapshot.js';

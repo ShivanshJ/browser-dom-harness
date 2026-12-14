@@ -8,7 +8,16 @@
   </head>
   <body>
     <div id="playground-layout" class="playground-layout">
-      <main id="workspace-host" class="workspace-host" aria-label="Mock SaaS Workspace"></main>
+      <section class="workspace-column">
+        <div class="demo-switcher" data-dom-harness-ignore="true">
+          <label for="demo-switcher-select">Demo app</label>
+          <select id="demo-switcher-select" aria-label="Select demo application"></select>
+          <button id="demo-switcher-reset" type="button">Reset</button>
+          <button id="demo-switcher-prompts" type="button" aria-expanded="false">Prompts</button>
+          <div id="demo-switcher-prompt-list" hidden></div>
+        </div>
+        <main id="workspace-host" class="workspace-host" aria-label="Mock SaaS Workspace"></main>
+      </section>
 
       <aside
         id="chat-widget"
@@ -27,73 +36,34 @@
             <h2 class="chat-heading">In-Page Chat Agent</h2>
           </div>
 
-          <div class="mode-toggle" role="group" aria-label="LLM Mode">
-            <button
-              id="mode-scripted-btn"
-              type="button"
-              class="mode-btn is-active"
-              aria-pressed="true"
-            >
-              Scripted Demo
-            </button>
-            <button
-              id="mode-openai-btn"
-              type="button"
-              class="mode-btn"
-              aria-pressed="false"
-            >
-              Live OpenAI
-            </button>
-          </div>
         </header>
 
-        <section id="openai-config-panel" class="openai-config-panel" hidden>
+        <section id="llm-config-panel" class="openai-config-panel">
+          <label class="config-field">
+            <span>API Key (kept in memory only)</span>
+            <input
+              id="llm-api-key"
+              type="password"
+              placeholder="OpenAI, OpenRouter, Groq, Gemini or xAI key"
+              autocomplete="off"
+            />
+          </label>
+          <p id="llm-provider-status" class="config-status" role="status">
+            Paste an API key and the provider is detected automatically.
+          </p>
           <div class="config-grid">
             <label class="config-field">
-              <span>Base URL</span>
+              <span id="llm-base-url-label">Base URL</span>
               <input
-                id="openai-base-url"
+                id="llm-base-url"
                 type="url"
-                value="https://api.openai.com/v1"
-                placeholder="https://api.openai.com/v1"
+                placeholder="https://your-provider.example/v1"
               />
             </label>
             <label class="config-field">
               <span>Model</span>
-              <input
-                id="openai-model"
-                type="text"
-                value="gpt-4o-mini"
-                placeholder="gpt-4o-mini"
-              />
+              <input id="llm-model" type="text" placeholder="model id" />
             </label>
-          </div>
-          <label class="config-field">
-            <span>API Key (stored in memory only)</span>
-            <input
-              id="openai-api-key"
-              type="password"
-              placeholder="sk-..."
-              autocomplete="off"
-            />
-          </label>
-        </section>
-
-        <section class="showcase-prompts" aria-label="Example prompts">
-          <span class="section-label">Try a trace:</span>
-          <div class="chip-row">
-            <button type="button" class="prompt-chip" data-prompt="switch to dark mode">
-              switch to dark mode
-            </button>
-            <button type="button" class="prompt-chip" data-prompt="submit the account form">
-              submit the account form
-            </button>
-            <button type="button" class="prompt-chip" data-prompt="where is the dark mode toggle?">
-              where is the dark mode toggle?
-            </button>
-            <button type="button" class="prompt-chip" data-prompt="check billing summary">
-              check billing summary
-            </button>
           </div>
         </section>
 
@@ -109,9 +79,8 @@
 
         <section id="chat-messages" class="chat-messages" aria-label="Conversation">
           <div class="chat-msg chat-msg-system">
-            Ask the agent to inspect, navigate, highlight, or act on Acme Workspace. The chat
-            widget carries <code>data-dom-harness-ignore="true"</code> so the agent never indexes
-            itself.
+            Ask the agent to do anything on this page. The chat widget carries
+            <code>data-dom-harness-ignore="true"</code> so the agent never indexes itself.
           </div>
         </section>
 
@@ -126,12 +95,14 @@
           <button id="chat-abort-btn" type="button" class="btn-secondary" hidden>Stop</button>
         </form>
 
-        <section class="trace-panel" aria-label="Event Trace Log">
-          <div class="panel-header">
-            <span class="section-label">Event Trace</span>
-            <span>
-              <button id="download-trace-btn" type="button" class="link-btn">Download JSON</button>
-              <button id="clear-trace-btn" type="button" class="link-btn">Clear</button>
+        <section class="trace-panel" aria-label="Event Trace">
+          <div class="trace-toolbar">
+            <span class="section-label">Trace</span>
+            <span class="trace-actions">
+              <button id="clear-cache-btn" type="button" class="icon-btn" data-icon="reset" title="Clear action cache" aria-label="Clear action cache"></button>
+              <button id="download-trace-btn" type="button" class="icon-btn" data-icon="download" title="Download trace as JSON" aria-label="Download trace as JSON"></button>
+              <button id="clear-trace-btn" type="button" class="icon-btn" data-icon="trash" title="Clear trace" aria-label="Clear trace"></button>
+              <button id="expand-trace-btn" type="button" class="icon-btn" data-icon="maximize" title="Expand trace" aria-label="Expand trace" aria-expanded="false"></button>
             </span>
           </div>
           <div id="event-trace-log" class="event-trace-log"></div>

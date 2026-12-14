@@ -127,12 +127,7 @@ export function detectStuckLoop(
     return null;
   }
 
-  return (
-    `Recovery hint: "${next.name}" was already attempted twice with identical arguments ` +
-    'without succeeding or changing page state. Do not repeat the same call; inspect the latest DOM snapshot, ' +
-    'fix preconditions (such as filling required inputs or opening a menu), try search_map/inspect_page/call_api, ' +
-    'or explain what is blocking progress.'
-  );
+  return `Note: this exact call has now failed or had no effect ${STUCK_LOOP_CONSECUTIVE_LIMIT + 1} times in a row.`;
 }
 
 export interface LoopBlock {
@@ -147,7 +142,7 @@ function isNoProgress(entry: ToolCallOutcome): boolean {
  * Hard guard for loops that nudges cannot stop. Blocks a mutating call when it would
  * (a) continue an A→B→A→B oscillation, such as flipping a Light/Dark toggle back and forth, or
  * (b) repeat an identical call that already made no progress three times in a row.
- * Read-only calls (inspect_dom, search_map) are ignored so interleaved inspections do not hide the pattern.
+ * Read-only calls (get_current_page) are ignored so interleaved inspections do not hide the pattern.
  */
 export function detectLoopBlock(
   history: readonly ToolCallOutcome[],
@@ -164,10 +159,7 @@ export function detectLoopBlock(
     const [a, b, c] = mutating.slice(-3).map(key);
     if (a === c && b === nextKey && a !== b) {
       return {
-        reason:
-          `Blocked: this would repeat the call ${next.name} ${next.argsKey} and continue a back-and-forth ` +
-          'loop where each action undoes the previous one. The page is now in the state your last action produced. ' +
-          'Read the latest snapshot: if the goal is already met, stop and tell the user. Otherwise explain what is blocking you.',
+        reason: 'Not run: this would undo your previous action again (A→B→A→B). The page shows the result of your last action.',
       };
     }
   }
@@ -178,9 +170,7 @@ export function detectLoopBlock(
     recent.every((entry) => key(entry) === nextKey && isNoProgress(entry))
   ) {
     return {
-      reason:
-        `Blocked: ${next.name} ${next.argsKey} has already run ${STUCK_LOOP_BLOCK_LIMIT} times without changing anything. ` +
-        'Stop repeating it. Either the goal is already met (check the latest snapshot) or something else must happen first. Tell the user which.',
+      reason: `Not run: this exact call already had no effect ${STUCK_LOOP_BLOCK_LIMIT} times.`,
     };
   }
   return null;

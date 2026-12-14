@@ -45,7 +45,7 @@ async function dispatchBrowserTool(
 
   try {
     switch (name) {
-      case 'inspect_dom':
+      case 'get_current_page':
         return await controller.inspectDom();
       case 'navigate':
         return await controller.navigate(args.path as string);

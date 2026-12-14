@@ -5,11 +5,11 @@ type LlmRequestEvent = Extract<HarnessEvent, { type: 'llm_request' }>;
 const CHARS_PER_TOKEN = 4;
 const PRUNED_MARKER = '[previous DOM snapshot omitted';
 
-function approxTokens(text: string): number {
+export function approxTokens(text: string): number {
   return Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
-function formatTokens(tokens: number): string {
+export function formatTokens(tokens: number): string {
   return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
 }
 
@@ -76,28 +76,32 @@ function describeMessage(message: ChatMessage, index: number): HTMLDetailsElemen
   return details;
 }
 
-/**
- * Collapsible view of exactly what one turn sends to the LLM, with a rough token breakdown
- * so you can see which part (system prompt, history, DOM snapshot, tool schemas) dominates.
- */
-export function renderPromptInspector(event: LlmRequestEvent): HTMLDetailsElement {
-  const toolsJson = JSON.stringify(event.tools, null, 2);
+export interface PromptTokenSummary {
+  total: number;
+  parts: Array<{ label: string; tokens: number }>;
+}
+
+/** Rough per-role token breakdown of one LLM request; schemas are resent every turn. */
+export function summarizePromptTokens(event: LlmRequestEvent): PromptTokenSummary {
   const byRole = new Map<string, number>();
   for (const message of event.messages) {
     byRole.set(message.role, (byRole.get(message.role) ?? 0) + approxTokens(message.content));
   }
-  const toolSchemaTokens = approxTokens(toolsJson);
-  const total = [...byRole.values()].reduce((a, b) => a + b, 0) + toolSchemaTokens;
-  const breakdown = [...byRole.entries()]
-    .map(([role, tokens]) => `${role} ${formatTokens(tokens)}`)
-    .concat(`schemas ${formatTokens(toolSchemaTokens)}`)
-    .join(' · ');
+  const parts = [...byRole.entries()].map(([label, tokens]) => ({ label, tokens }));
+  parts.push({ label: 'schemas', tokens: approxTokens(JSON.stringify(event.tools, null, 2)) });
+  return { total: parts.reduce((sum, part) => sum + part.tokens, 0), parts };
+}
 
-  const root = el('details', 'prompt-turn');
-  root.append(
-    el('summary', '', `[turn ${event.turn}] → LLM prompt ~${formatTokens(total)} tok (${breakdown})`),
+/** Every message and the tool schemas, as the model receives them. */
+export function renderPromptBody(event: LlmRequestEvent): HTMLDivElement {
+  const toolsJson = JSON.stringify(event.tools, null, 2);
+  const body = el('div', 'prompt-body');
+  event.messages.forEach((message, index) => body.append(describeMessage(message, index)));
+  body.append(
+    renderSection(
+      `tool schemas (${event.tools.length}) · ~${formatTokens(approxTokens(toolsJson))} tok`,
+      toolsJson,
+    ),
   );
-  event.messages.forEach((message, index) => root.append(describeMessage(message, index)));
-  root.append(renderSection(`tool schemas (${event.tools.length}) · ~${formatTokens(toolSchemaTokens)} tok`, toolsJson));
-  return root;
+  return body;
 }

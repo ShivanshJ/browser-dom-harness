@@ -40,7 +40,8 @@ function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null
   }
 
   const op = args.op as DomActionOp;
-  if (TARGETED_DOM_OPS.has(op)) {
+  const isReplay = isPlainObject(args.locator);
+  if (TARGETED_DOM_OPS.has(op) && !isReplay) {
     if (typeof args.index !== 'number' || !Number.isInteger(args.index)) {
       return invalidArgs(`dom_action "${op}" requires an integer "index" argument.`);
     }
@@ -49,15 +50,6 @@ function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null
     (typeof args.index !== 'number' || !Number.isInteger(args.index))
   ) {
     return invalidArgs(`dom_action "${op}" "index" must be an integer when provided.`);
-  }
-
-  if (
-    TARGETED_DOM_OPS.has(op) &&
-    (typeof args.target !== 'string' || !args.target.trim())
-  ) {
-    return invalidArgs(
-      `dom_action "${op}" requires "target": the visible text or label of the element at that index, copied from the latest snapshot.`,
-    );
   }
 
   if (VALUE_REQUIRED_DOM_OPS.has(op) && typeof args.value !== 'string') {
@@ -99,7 +91,10 @@ function validateBrowserToolArgs(
   args: Record<string, unknown>,
 ): ToolResult | null {
   switch (name) {
-    case 'inspect_dom':
+    case 'get_current_page':
+      if (args.query !== undefined && typeof args.query !== 'string') {
+        return invalidArgs('get_current_page "query" must be a string when provided.');
+      }
       return null;
     case 'navigate':
       if (typeof args.path !== 'string' || !args.path.trim()) {

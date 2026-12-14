@@ -1,6 +1,6 @@
 # browser-dom-harness
 
-`browser-dom-harness` is a lightweight TypeScript harness for building a **chat agent in the browser** that inspects, navigates, highlights, and acts on live web applications safely alongside an in-app App Map and API layer.
+`browser-dom-harness` is a lightweight TypeScript harness for building a **chat agent in the browser** that inspects, navigates, highlights, and acts on live web applications safely. It needs no per-app configuration: the agent reads the live page and works out what to do.
 
 Inspired by Pi's minimal agent philosophy, it keeps the system prompt static for prompt caching, exposes a compact set of unified tools, enforces strict DOM actionability checks before touching elements, and runs equally well entirely client-side (`LocalToolTransport`) or split across a server↔browser channel (`RemoteToolBridge`).
 
@@ -14,14 +14,14 @@ Inspired by Pi's minimal agent philosophy, it keeps the system prompt static for
                ▼
   ┌────────────────────────────────────────┐
   │           BrowserDomHarness            │
-  │  • Static system prompt (App Map TOC)  │
+  │  • Minimal static system prompt        │
   │  • Per-turn context (URL + Plan)       │
   │  • Stale snapshot pruning              │
   │  • Stuck-loop recovery nudges          │
   │  • Typed HarnessEvent stream           │
   └──────────┬─────────────────┬───────────┘
              │                 │
-   App Map / API / Plan    ToolTransport
+   Plan / optional API     ToolTransport
    (in-process tools)      ├── LocalToolTransport (in-page)
                            └── RemoteToolBridge ──► createBrowserToolReceiver
                                                           │
@@ -46,16 +46,12 @@ Key design choices:
 ```bash
 npm install
 npm run dev        # Start the interactive Vite playground (demo/)
-npm test           # Run Vitest unit + scripted E2E tests
+npm test           # Run Vitest unit + E2E tests (deterministic fake model, no network)
 npm run typecheck  # Run TypeScript strict typecheck (tsc --noEmit)
 npm run build      # Build library (dist/) and demo bundle (dist-demo/)
 ```
 
-The interactive playground in `demo/` ships with a **Scripted Demo** toggle (zero API key required) and a **Live OpenAI** toggle (`gpt-4o-mini` by default). Try the built-in showcase prompts:
-1. `"switch to dark mode"` — inspects the page, opens the Profile dropdown, and toggles Dark Mode (`aria-checked="true"`).
-2. `"submit the account form"` — creates a multi-step plan with `update_plan`, navigates to `/account`, hits `ELEMENT_DISABLED` on Save Changes, fills the required email input, retries Save, and completes all plan steps.
-3. `"where is the dark mode toggle?"` — opens the Profile dropdown and spotlights `#dark-mode-switch` using `NavigatorController`.
-4. `"check billing summary"` — skips UI clicks and calls the `get_billing_summary` API handler via `call_api`.
+The interactive playground in `demo/` is a real chat against a live model: paste an API key and the provider (OpenAI, OpenRouter, Groq, Gemini, xAI) is detected from the key prefix, filling in the base URL and a default model. For any other OpenAI-compatible provider (or a keyless local server), enter its base URL and model. Anything you type is never overwritten by detection. The harness is given nothing about the sandbox page: no map, no scripted steps, and no API handlers. The model reads the page with `get_current_page` and works out the rest, so any prompt is fair game ("i wanna pay", "turn on dark mode", "invite maya@acme.dev as admin"). The trace panel shows each turn, tool call, token count and the exact prompt sent.
 
 ---
 
@@ -67,32 +63,7 @@ import {
   BrowserDomHarness,
   LocalToolTransport,
   OpenAiCompatibleClient,
-  type AppMap,
 } from 'browser-dom-harness';
-
-const appMap: AppMap = {
-  appName: 'Acme Workspace',
-  pages: [
-    {
-      path: '/account',
-      title: 'Account Settings',
-      description: 'Update profile and contact email.',
-      surfaces: [
-        {
-          name: 'Account Form',
-          description: 'Save Changes stays disabled until email is valid.',
-          elements: ['#account-email-input', '#account-save-button'],
-        },
-      ],
-    },
-  ],
-  actions: [
-    {
-      name: 'get_billing_summary',
-      description: 'Fetch subscription tier and seat usage.',
-    },
-  ],
-};
 
 const controller = new BrowserDomController({
   navigate: (path) => router.push(path),
@@ -104,8 +75,8 @@ const harness = new BrowserDomHarness({
     apiKey: 'YOUR_KEY',
     model: 'gpt-4o-mini',
   }),
-  appMap,
   transport: new LocalToolTransport(controller),
+  // Optional: registered API actions become a `call_api` tool; omit for UI-only agents.
   apiHandlers: {
     get_billing_summary: async () => fetch('/api/billing/summary').then((r) => r.json()),
   },
@@ -131,18 +102,16 @@ Make sure your chat container has `data-dom-harness-ignore="true"`:
 
 ## Unified Tools
 
-`createToolRegistry` exposes 8 unified tools to the LLM:
+`createToolRegistry` exposes these tools to the LLM:
 
 | Tool | Purpose |
 | --- | --- |
-| `search_map` | Keyword search across `AppMap` pages, surfaces, element hints, and API actions |
-| `inspect_page` | Resolve exact page metadata, surfaces, and bound API actions by `path` |
-| `call_api` | Invoke a registered `ApiActionHandler` directly without driving the UI |
 | `navigate` | Navigate via custom SPA callback or `history.pushState` + `popstate`, then wait for DOM settle |
-| `inspect_dom` | Capture the latest indexed DOM snapshot with boolean `disabled` / `readonly` annotations |
+| `get_current_page` | Capture the latest indexed DOM snapshot with `disabled` / `readonly` annotations. Optional `query` (keywords/synonyms) returns only matching lines plus their ancestors, falling back to the full page when nothing matches |
 | `dom_action` | Execute `click`, `input`, `select`, `scroll`, or `press_key` after actionability checks |
 | `highlight` | Render a `NavigatorController` spotlight + tooltip overlay on an indexed element |
 | `update_plan` | Replace/update the ordered `PlanStep[]` checklist (`pending`, `in_progress`, `completed`, `blocked`, `skipped`) |
+| `call_api` | Only present when `apiHandlers` are registered: invoke one directly without driving the UI |
 
 ---
 
@@ -196,7 +165,6 @@ const harness = new BrowserDomHarness({
     apiKey: process.env.OPENAI_API_KEY!,
     model: 'gpt-4o-mini',
   }),
-  appMap,
   transport: bridge,
   apiHandlers,
 });
@@ -229,6 +197,5 @@ ws.onMessage((msg) => {
 When running smaller tool-calling models like `gpt-4o-mini` against live DOMs:
 1. **Keep `parallelToolCalls: false` (default):** Interactive browser steps mutate element indices (opening a menu shifts indices, typing into a form enables a Submit button). Serial act–observe turns ensure `gpt-4o-mini` always reads the post-settle snapshot before picking the next index.
 2. **Keep `pruneSnapshots: true` (default):** Leaving multiple old DOM snapshots in context confuses smaller models into reusing stale element indices. Pruning older snapshots keeps only the latest live DOM tree visible.
-3. **Give `AppMap` clear element selectors & preconditions:** Describing menu triggers (e.g. `"Click #user-profile-button to reveal #dark-mode-switch"`) and disabled conditions (`"Save stays disabled until email is valid"`) lets `search_map` / `inspect_page` guide recovery immediately on `ELEMENT_DISABLED`.
-4. **Never prefix interactive element IDs with `app-` or `root-`:** `@page-agent/page-controller`'s built-in `patchReact` marks `[id^="app-"]` and `[id^="root-"]` elements as non-interactive. Use semantic IDs such as `#user-profile-button`, `#account-save-button`, or `#workspace-host`.
-5. **Rely on `beforeToolCall` for confirmation gates:** Use `HarnessConfig.beforeToolCall` to intercept destructive `call_api` or `dom_action` calls cleanly (`BLOCKED_BY_HOOK`) instead of relying solely on prompt instructions.
+3. **Never prefix interactive element IDs with `app-` or `root-`:** `@page-agent/page-controller`'s built-in `patchReact` marks `[id^="app-"]` and `[id^="root-"]` elements as non-interactive. Use semantic IDs such as `#user-profile-button`, `#account-save-button`, or `#workspace-host`.
+4. **Rely on `beforeToolCall` for confirmation gates:** Use `HarnessConfig.beforeToolCall` to intercept destructive `call_api` or `dom_action` calls cleanly (`BLOCKED_BY_HOOK`) instead of relying solely on prompt instructions.

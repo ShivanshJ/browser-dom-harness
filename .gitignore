@@ -5,3 +5,5 @@ dist-demo/
 .DS_Store
 *.log
 coverage/
+edge-cases/
+edge-cases-logs/

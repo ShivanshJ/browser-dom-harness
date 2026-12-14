@@ -5,10 +5,7 @@ import {
 } from '../src/browser/dom-controller.js';
 import { detectLoopBlock, type ToolCallOutcome } from '../src/core/context.js';
 import { BrowserDomHarness } from '../src/core/loop.js';
-import { executeBrowserToolValidated } from '../src/tools/browser-tools.js';
-import { searchMap } from '../src/tools/map-tools.js';
 import type {
-  AppMap,
   LlmClient,
   LlmResponse,
   ToolResult,
@@ -87,18 +84,8 @@ describe('DOM grounding guards', () => {
     vi.restoreAllMocks();
   });
 
-  it('rejects a click whose index does not match the stated target ("Add Rule" vs "Connect your Github")', async () => {
-    const res = await controller.domAction({ op: 'click', index: 1, target: 'Add Rule' });
-    expect(res.ok).toBe(false);
-    if (!res.ok) {
-      expect(res.errorCode).toBe('ELEMENT_MISMATCH');
-      expect(res.error).toContain('Connect your Github');
-    }
-    expect(pc.clickElement).not.toHaveBeenCalled();
-  });
-
   it('reports the concrete state change of the clicked element', async () => {
-    const res = await controller.domAction({ op: 'click', index: 13, target: 'Dark' });
+    const res = await controller.domAction({ op: 'click', index: 13 });
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect((res.result as { effect: string }).effect).toMatch(/aria-checked: false → true/);
@@ -106,25 +93,13 @@ describe('DOM grounding guards', () => {
   });
 
   it('does not click a radio that is already selected and says the goal may be met', async () => {
-    const res = await controller.domAction({ op: 'click', index: 12, target: 'Light' });
+    const res = await controller.domAction({ op: 'click', index: 12 });
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.changed).toBe(false);
       expect((res.result as { effect: string }).effect).toMatch(/already selected/);
     }
     expect(pc.clickElement).not.toHaveBeenCalled();
-  });
-});
-
-describe('dom_action validation', () => {
-  it('requires target text for click/input/select', async () => {
-    const transport: ToolTransport = { executeBrowserTool: vi.fn() };
-    const res = await executeBrowserToolValidated(transport, 'dom_action', { op: 'click', index: 3 });
-    expect(res.ok).toBe(false);
-    if (!res.ok) {
-      expect(res.errorCode).toBe('INVALID_ARGS');
-    }
-    expect(transport.executeBrowserTool).not.toHaveBeenCalled();
   });
 });
 
@@ -136,11 +111,11 @@ describe('detectLoopBlock', () => {
     changed,
   });
   const next = (index: number) => ({ name: 'dom_action', argsKey: JSON.stringify({ index, op: 'click' }) });
-  const inspect: ToolCallOutcome = { name: 'inspect_dom', argsKey: '{}', ok: true };
+  const inspect: ToolCallOutcome = { name: 'get_current_page', argsKey: '{}', ok: true };
 
   it('blocks the 4th call of a Dark/Light flip-flop even when every click changed the DOM', () => {
     expect(detectLoopBlock([click(13), click(12)], next(13))).toBeNull();
-    expect(detectLoopBlock([click(13), click(12), click(13)], next(12))?.reason).toMatch(/back-and-forth/);
+    expect(detectLoopBlock([click(13), click(12), click(13)], next(12))?.reason).toMatch(/A→B→A→B/);
   });
 
   it('sees through interleaved read-only calls', () => {
@@ -155,7 +130,7 @@ describe('detectLoopBlock', () => {
   });
 
   it('never blocks read-only tools', () => {
-    expect(detectLoopBlock([inspect, inspect, inspect], { name: 'inspect_dom', argsKey: '{}' })).toBeNull();
+    expect(detectLoopBlock([inspect, inspect, inspect], { name: 'get_current_page', argsKey: '{}' })).toBeNull();
   });
 });
 
@@ -174,34 +149,16 @@ describe('harness loop', () => {
           ? { content: 'Dark mode is on.', toolCalls: [] }
           : {
               content: '',
-              toolCalls: [{ id: `c${turn}`, name: 'dom_action', arguments: { op: 'click', index, target: 'x' } }],
+              toolCalls: [{ id: `c${turn}`, name: 'dom_action', arguments: { op: 'click', index } }],
             };
       },
     };
-    const harness = new BrowserDomHarness({ llm, transport, appMap: { pages: [], actions: [] } });
+    const harness = new BrowserDomHarness({ llm, transport });
     const result = await harness.run('dark mode');
 
     expect(transport.executeBrowserTool).toHaveBeenCalledTimes(3);
     const last = JSON.parse(result.messages.filter((m) => m.role === 'tool').at(-1)!.content);
     expect(last.errorCode).toBe('LOOP_DETECTED');
-  });
-});
-
-describe('search_map', () => {
-  it('warns that mapped elements are hints, not proof of presence', () => {
-    const appMap: AppMap = {
-      pages: [
-        {
-          path: '/rules',
-          title: 'Rules',
-          description: 'Rules list',
-          surfaces: [{ name: 'Header', description: '', elements: ['#create-policy-cta'] }],
-        },
-      ],
-      actions: [],
-    };
-    const res = searchMap(appMap, 'policy');
-    expect(res.ok && res.result.note).toMatch(/stale/);
   });
 });
 
@@ -215,7 +172,7 @@ describe('llm_request event', () => {
       },
     };
     const transport: ToolTransport = { executeBrowserTool: vi.fn() };
-    const harness = new BrowserDomHarness({ llm, transport, appMap: { pages: [], actions: [] } });
+    const harness = new BrowserDomHarness({ llm, transport });
     const events: Array<{ type: string; messages?: unknown; usage?: unknown }> = [];
     harness.subscribe((e) => events.push(e as never));
     await harness.run('hello', { currentUrl: 'https://app.test/' });

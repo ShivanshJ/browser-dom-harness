@@ -1,4 +1,4 @@
-import type { ChatMessage, LlmClient, LlmResponse, ToolCall } from '../src/index.js';
+import type { ChatMessage, LlmClient, LlmResponse, ToolCall } from '../../src/index.js';
 
 interface RecordedToolExecution {
   call: ToolCall;
@@ -79,6 +79,14 @@ function extractLatestSnapshotContent(
   return null;
 }
 
+/** Compact snapshots drop ids, so the scripted model matches role + accessible name instead. */
+const COMPACT_PATTERNS_BY_ID: Record<string, RegExp> = {
+  'dark-mode-switch': /\] switch "Dark Mode/,
+  'user-profile-button': /\] button "Profile/,
+  'account-save-button': /\] button "Save Changes/,
+  'account-email-input': /\] textbox "[^"]*(?:email|@)/i,
+};
+
 function findElementIndexById(
   snapshotContent: string | null,
   id: string,
@@ -89,12 +97,14 @@ function findElementIndexById(
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const idPattern = new RegExp(`\\bid=(?:"${escaped}"|'${escaped}'|${escaped})(?:[\\s/>]|$)`, 'i');
 
+  const compactPattern = COMPACT_PATTERNS_BY_ID[id];
+
   for (const line of snapshotContent.split('\n')) {
-    const idxMatch = /^\s*\*?\[(\d+)\]</.exec(line);
+    const idxMatch = /^\s*\*?\[(\d+)\]/.exec(line);
     if (!idxMatch) {
       continue;
     }
-    if (idPattern.test(line)) {
+    if (idPattern.test(line) || compactPattern?.test(line)) {
       return Number.parseInt(idxMatch[1], 10);
     }
   }
@@ -121,10 +131,10 @@ function handleDarkModePrompt(
   nextId: () => string,
 ): LlmResponse {
   const snapshot = extractLatestSnapshotContent(executions);
-  const hasInspected = executions.some((e) => e.call.name === 'inspect_dom');
+  const hasInspected = executions.some((e) => e.call.name === 'get_current_page');
 
   if (!hasInspected) {
-    return makeCallResponse(nextId(), 'inspect_dom', {});
+    return makeCallResponse(nextId(), 'get_current_page', {});
   }
 
   const darkIdx = findElementIndexById(snapshot, 'dark-mode-switch');
@@ -152,12 +162,12 @@ function handleDarkModePrompt(
   }
 
   if (darkIdx !== null) {
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: darkIdx, target: 'Dark Mode' });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: darkIdx });
   }
 
   const profileIdx = findElementIndexById(snapshot, 'user-profile-button');
   if (profileIdx !== null) {
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx, target: 'Profile' });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx });
   }
 
   return makeReply(
@@ -222,7 +232,7 @@ function handleAccountFormPrompt(
     if (saveIdx === null) {
       return makeReply('Could not find the Account Save button (#account-save-button) on the page.');
     }
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx, target: 'Save Changes' });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx });
   }
 
   if (disabledFailure && planUpdates.length < 2) {
@@ -251,7 +261,6 @@ function handleAccountFormPrompt(
     return makeCallResponse(nextId(), 'dom_action', {
       op: 'input',
       index: emailIdx,
-      target: 'account-email-input',
       value: 'alex@acme.dev',
     });
   }
@@ -260,7 +269,7 @@ function handleAccountFormPrompt(
     if (saveIdx === null) {
       return makeReply('Could not find the Account Save button (#account-save-button) to retry.');
     }
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx, target: 'Save Changes' });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: saveIdx });
   }
 
   if (planUpdates.length < 3) {
@@ -292,7 +301,7 @@ function handleWhereDarkModePrompt(
   nextId: () => string,
 ): LlmResponse {
   const snapshot = extractLatestSnapshotContent(executions);
-  const hasInspected = executions.some((e) => e.call.name === 'inspect_dom');
+  const hasInspected = executions.some((e) => e.call.name === 'get_current_page');
   const hasHighlighted = executions.some(
     (e) => e.call.name === 'highlight' && e.payload?.ok === true,
   );
@@ -302,7 +311,7 @@ function handleWhereDarkModePrompt(
   }
 
   if (!hasInspected) {
-    return makeCallResponse(nextId(), 'inspect_dom', {});
+    return makeCallResponse(nextId(), 'get_current_page', {});
   }
 
   const darkIdx = findElementIndexById(snapshot, 'dark-mode-switch');
@@ -315,7 +324,7 @@ function handleWhereDarkModePrompt(
 
   const profileIdx = findElementIndexById(snapshot, 'user-profile-button');
   if (profileIdx !== null) {
-    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx, target: 'Profile' });
+    return makeCallResponse(nextId(), 'dom_action', { op: 'click', index: profileIdx });
   }
 
   return makeReply('Could not locate the Profile menu button to reveal the Dark Mode toggle.');

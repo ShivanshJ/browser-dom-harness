@@ -4,7 +4,6 @@ export type ToolErrorCode =
   | 'ELEMENT_DETACHED'
   | 'ELEMENT_NOT_FOUND'
   | 'ELEMENT_OCCLUDED'
-  | 'ELEMENT_MISMATCH'
   | 'LOOP_DETECTED'
   | 'INVALID_ARGS'
   | 'UNKNOWN_TOOL'
@@ -52,32 +51,17 @@ export interface PlanStep {
   note?: string;
 }
 
-export interface AppMapAction {
+/** Stable description of an element that survives re-indexing, used to replay cached actions. */
+export interface ElementLocator {
+  role: string;
   name: string;
-  description: string;
-  paramsSchema?: Record<string, unknown>;
-  destructive?: boolean;
+  id?: string;
+  testId?: string;
 }
 
-export interface AppMapSurface {
-  name: string;
-  description: string;
-  elements?: string[];
-  actions?: string[];
-}
-
-export interface AppMapPage {
-  path: string;
-  title: string;
-  description: string;
-  surfaces?: AppMapSurface[];
-  actions?: string[];
-}
-
-export interface AppMap {
-  appName?: string;
-  pages: AppMapPage[];
-  actions: AppMapAction[];
+/** Identity and post-action state of the element a dom_action touched. */
+export interface ActedElement extends ElementLocator {
+  state: Record<string, string>;
 }
 
 export type DomActionOp = 'click' | 'input' | 'select' | 'scroll' | 'press_key';
@@ -85,8 +69,10 @@ export type DomActionOp = 'click' | 'input' | 'select' | 'scroll' | 'press_key';
 export interface DomActionInput {
   op: DomActionOp;
   index?: number;
-  /** Visible text of the intended element; verified against the indexed element before acting. */
-  target?: string;
+  /** Replay only: find the element by locator instead of index. */
+  locator?: ElementLocator;
+  /** Replay only: skip the action when the element already has all of these state values. */
+  expectedState?: Record<string, string>;
   value?: string;
   direction?: 'up' | 'down';
   pages?: number;
@@ -131,7 +117,7 @@ export interface LlmClient {
   }): Promise<LlmResponse>;
 }
 
-export type BrowserToolName = 'navigate' | 'inspect_dom' | 'dom_action' | 'highlight';
+export type BrowserToolName = 'navigate' | 'get_current_page' | 'dom_action' | 'highlight';
 
 export interface ToolTransport {
   executeBrowserTool(
@@ -145,6 +131,8 @@ export interface RunResult {
   reply: string;
   stopReason: 'completed' | 'max_turns' | 'aborted';
   turns: number;
+  /** True when the run was answered entirely by replaying a cached action sequence. */
+  cacheHit?: boolean;
   plan: PlanStep[];
   messages: ChatMessage[];
 }
@@ -168,6 +156,13 @@ export type HarnessEvent =
       content: string;
       toolCalls: ToolCall[];
       usage?: LlmResponse['usage'];
+    }
+  | {
+      type: 'cache';
+      status: 'hit' | 'miss' | 'stored';
+      key: string;
+      steps: number;
+      reason?: string;
     }
   | { type: 'run_complete'; result: RunResult };
 

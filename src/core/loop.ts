@@ -5,10 +5,16 @@ import {
   pruneStaleSnapshots,
   type ToolCallOutcome,
 } from './context.js';
+import {
+  buildCachedSteps,
+  defaultCacheKey,
+  toReplayCall,
+  type ActionCacheConfig,
+  type ExecutedCall,
+} from './action-cache.js';
 import { buildStaticSystemPrompt, buildTurnContextMessage } from './prompt.js';
 import type {
   ApiActionHandler,
-  AppMap,
   ChatMessage,
   HarnessEvent,
   LlmClient,
@@ -33,7 +39,6 @@ export type BeforeToolCallHook = (
 
 export interface HarnessConfig {
   llm: LlmClient;
-  appMap: AppMap;
   transport: ToolTransport;
   apiHandlers?: Record<string, ApiActionHandler>;
   maxTurns?: number;
@@ -42,6 +47,8 @@ export interface HarnessConfig {
   beforeToolCall?: BeforeToolCallHook;
   transformContext?: (messages: ChatMessage[]) => ChatMessage[];
   pruneSnapshots?: boolean;
+  /** Replay previously successful action sequences without calling the LLM. */
+  actionCache?: ActionCacheConfig;
 }
 
 interface RunSession {
@@ -49,6 +56,8 @@ interface RunSession {
   systemMessage: ChatMessage;
   conversation: ChatMessage[];
   toolHistory: ToolCallOutcome[];
+  executed: ExecutedCall[];
+  cacheKey: string | null;
   currentUrl?: string;
   signal?: AbortSignal;
   turns: number;
@@ -106,7 +115,7 @@ function applyStuckNudge(
 }
 
 /**
- * Bounded Pi-inspired ReAct loop combining App Map lookup, API actions, DOM control, and plan tracking.
+ * Bounded Pi-inspired ReAct loop over DOM observation and control, optional app API actions, and plan tracking.
  */
 export class BrowserDomHarness {
   private readonly config: HarnessConfig;
@@ -119,7 +128,7 @@ export class BrowserDomHarness {
 
   constructor(config: HarnessConfig) {
     this.config = config;
-    this.staticSystemPrompt = buildStaticSystemPrompt(config.appMap, {
+    this.staticSystemPrompt = buildStaticSystemPrompt({
       customInstructions: config.customInstructions,
     });
     this.maxTurns = config.maxTurns ?? DEFAULT_MAX_TURNS;
@@ -150,7 +159,6 @@ export class BrowserDomHarness {
     this.planManager = new PlanManager(options?.plan ?? []);
     const session: RunSession = {
       registry: createToolRegistry({
-        appMap: this.config.appMap,
         apiHandlers: this.config.apiHandlers,
         transport: this.config.transport,
         planManager: this.planManager,
@@ -158,6 +166,10 @@ export class BrowserDomHarness {
       systemMessage: { role: 'system', content: this.staticSystemPrompt },
       conversation: buildInitialConversation(userMessage, options?.history),
       toolHistory: [],
+      executed: [],
+      cacheKey: this.config.actionCache
+        ? (this.config.actionCache.key ?? defaultCacheKey)(userMessage, options?.currentUrl)
+        : null,
       currentUrl: options?.currentUrl,
       signal: options?.signal,
       turns: 0,
@@ -167,6 +179,11 @@ export class BrowserDomHarness {
     this.emit({ type: 'run_start', userMessage, plan: this.planManager.getSteps() });
     if (session.signal?.aborted) {
       return this.finishRun(session, 'aborted', '');
+    }
+
+    const replayed = await this.tryReplay(session);
+    if (replayed) {
+      return replayed;
     }
 
     for (let turn = 1; turn <= this.maxTurns; turn++) {
@@ -217,6 +234,7 @@ export class BrowserDomHarness {
       });
 
       if (response.toolCalls.length === 0) {
+        await this.storeInCache(session, content);
         return this.finishRun(session, 'completed', content);
       }
 
@@ -232,6 +250,70 @@ export class BrowserDomHarness {
     }
 
     return this.finishRun(session, 'max_turns');
+  }
+
+  /**
+   * Replays a cached action sequence for this goal. Returns the finished run on full success.
+   * On the first failing step the entry is dropped and the replayed calls stay in the conversation,
+   * so the LLM continues from the real page state instead of starting blind.
+   */
+  private async tryReplay(session: RunSession): Promise<RunResult | null> {
+    const cache = this.config.actionCache;
+    if (!cache || !session.cacheKey) return null;
+    const cached = await cache.store.get(session.cacheKey);
+    if (!cached || cached.steps.length === 0) return null;
+
+    this.emit({ type: 'cache', status: 'hit', key: session.cacheKey, steps: cached.steps.length });
+    const calls: ToolCall[] = [];
+    const results: ToolResult[] = [];
+    let failure: string | null = null;
+
+    for (const [index, step] of cached.steps.entries()) {
+      if (session.signal?.aborted) return this.finishRun(session, 'aborted');
+      const call = toReplayCall(step, index);
+      this.emit({ type: 'tool_call', turn: 0, call });
+      const result = await this.runWithBeforeHook(call, session.registry, session.signal);
+      this.emit({ type: 'tool_result', turn: 0, call, result });
+      if (result.snapshot?.url) session.currentUrl = result.snapshot.url;
+      calls.push(call);
+      results.push(result);
+      if (!result.ok) {
+        failure = `step ${index + 1} (${call.name}) failed: ${result.errorCode}`;
+        break;
+      }
+    }
+
+    session.conversation.push({ role: 'assistant', content: '', toolCalls: calls });
+    calls.forEach((call, i) =>
+      session.conversation.push({
+        role: 'tool',
+        toolCallId: call.id,
+        toolName: call.name,
+        content: JSON.stringify(results[i]),
+      }),
+    );
+
+    if (!failure) {
+      return this.finishRun(session, 'completed', cached.reply, true);
+    }
+    await cache.store.delete(session.cacheKey);
+    this.emit({
+      type: 'cache',
+      status: 'miss',
+      key: session.cacheKey,
+      steps: cached.steps.length,
+      reason: failure,
+    });
+    return null;
+  }
+
+  private async storeInCache(session: RunSession, reply: string): Promise<void> {
+    const cache = this.config.actionCache;
+    if (!cache || !session.cacheKey) return;
+    const steps = buildCachedSteps(session.executed);
+    if (!steps) return;
+    await cache.store.set(session.cacheKey, { steps, reply, createdAt: Date.now() });
+    this.emit({ type: 'cache', status: 'stored', key: session.cacheKey, steps: steps.length });
   }
 
   private preparePromptMessages(session: RunSession): ChatMessage[] {
@@ -272,6 +354,7 @@ export class BrowserDomHarness {
       session.currentUrl = rawResult.snapshot.url;
     }
 
+    session.executed.push({ call, result: rawResult });
     session.toolHistory.push({
       name: call.name,
       argsKey,
@@ -321,11 +404,13 @@ export class BrowserDomHarness {
     session: RunSession,
     stopReason: RunResult['stopReason'],
     reply = session.lastReply,
+    cacheHit = false,
   ): RunResult {
     const result: RunResult = {
       reply,
       stopReason,
       turns: session.turns,
+      ...(cacheHit ? { cacheHit } : {}),
       plan: this.planManager.getSteps(),
       messages: [session.systemMessage, ...session.conversation],
     };

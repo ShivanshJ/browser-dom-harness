@@ -214,6 +214,7 @@ describe('BrowserDomController and NavigatorController', () => {
 
     const controller = new BrowserDomController({
       excludeSelectors: ['.debug-panel'],
+      snapshotFormat: 'raw',
       settleQuietMs: 0,
     });
     controllersToDispose.push(controller);
@@ -256,7 +257,7 @@ describe('BrowserDomController and NavigatorController', () => {
       setLayoutBox(el);
     }
 
-    const controller = new BrowserDomController({ settleQuietMs: 0 });
+    const controller = new BrowserDomController({ settleQuietMs: 0, snapshotFormat: 'raw' });
     controllersToDispose.push(controller);
 
     const snap = await controller.inspectDom();
@@ -306,7 +307,7 @@ describe('BrowserDomController and NavigatorController', () => {
         const clickSpy = vi.fn();
         target.addEventListener('click', clickSpy);
 
-        const controller = new BrowserDomController({ settleQuietMs: 0 });
+        const controller = new BrowserDomController({ settleQuietMs: 0, snapshotFormat: 'raw' });
         controllersToDispose.push(controller);
 
         const snap = await controller.inspectDom();
@@ -325,7 +326,7 @@ describe('BrowserDomController and NavigatorController', () => {
       for (const el of document.querySelectorAll<HTMLElement>('main, main *')) {
         setLayoutBox(el);
       }
-      const controller = new BrowserDomController({ settleQuietMs: 0 });
+      const controller = new BrowserDomController({ settleQuietMs: 0, snapshotFormat: 'raw' });
       controllersToDispose.push(controller);
 
       const snap = await controller.inspectDom();
@@ -339,7 +340,7 @@ describe('BrowserDomController and NavigatorController', () => {
       for (const el of document.querySelectorAll<HTMLElement>('main, main *')) {
         setLayoutBox(el);
       }
-      const controller = new BrowserDomController({ settleQuietMs: 0 });
+      const controller = new BrowserDomController({ settleQuietMs: 0, snapshotFormat: 'raw' });
       controllersToDispose.push(controller);
 
       const snap = await controller.inspectDom();

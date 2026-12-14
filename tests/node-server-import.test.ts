@@ -5,18 +5,11 @@ import {
   BrowserDomHarness,
   OpenAiCompatibleClient,
   RemoteToolBridge,
-  type AppMap,
   type BrowserToolRequest,
   type LlmClient,
   type LlmResponse,
   type ToolResult,
 } from '../src/index.js';
-
-const APP_MAP: AppMap = {
-  appName: 'Server Test App',
-  pages: [{ path: '/', title: 'Home', description: 'Landing page' }],
-  actions: [],
-};
 
 const CANNED_INSPECT_RESULT: ToolResult = {
   ok: true,
@@ -74,15 +67,15 @@ describe('Node server-side import of the package root', () => {
     const llm = createScriptedLlm([
       {
         content: '',
-        toolCalls: [{ id: 'call-1', name: 'inspect_dom', arguments: {} }],
+        toolCalls: [{ id: 'call-1', name: 'get_current_page', arguments: {} }],
       },
       { content: 'The page has a Save button.', toolCalls: [] },
     ]);
 
-    const harness = new BrowserDomHarness({ llm, appMap: APP_MAP, transport: bridge });
+    const harness = new BrowserDomHarness({ llm, transport: bridge });
     const result = await harness.run('What is on the page?');
 
-    expect(sentRequests.map((req) => req.name)).toEqual(['inspect_dom']);
+    expect(sentRequests.map((req) => req.name)).toEqual(['get_current_page']);
     expect(result).toMatchObject({
       stopReason: 'completed',
       reply: 'The page has a Save button.',

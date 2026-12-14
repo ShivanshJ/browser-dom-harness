@@ -18,24 +18,89 @@ const MAX_LABEL_LENGTH = 80;
 
 export type ElementState = Record<string, string>;
 
-function normalizeText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
 function truncate(text: string): string {
   return text.length > MAX_LABEL_LENGTH ? `${text.slice(0, MAX_LABEL_LENGTH)}…` : text;
 }
 
+const SKIP_TEXT_TAGS = new Set(['SELECT', 'TEXTAREA', 'SCRIPT', 'STYLE', 'TEMPLATE']);
+
 /**
- * Best-effort accessible name: aria-label, visible text, then title/placeholder/value.
+ * Text content with whitespace between nodes (textContent glues "Role" + "Member" into
+ * "RoleMember") and without the option lists of nested selects.
+ */
+function readVisibleText(element: Element): string {
+  const parts: string[] = [];
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push(node.textContent ?? '');
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || SKIP_TEXT_TAGS.has((node as Element).tagName)) {
+      return;
+    }
+    if ((node as Element).getAttribute('aria-hidden') === 'true') {
+      return;
+    }
+    node.childNodes.forEach(walk);
+    parts.push(' ');
+  };
+  element.childNodes.forEach(walk);
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+export function readLabelledByText(element: HTMLElement): string {
+  const labelledBy = element.getAttribute('aria-labelledby');
+  if (!labelledBy) {
+    return '';
+  }
+  return labelledBy
+    .split(/\s+/)
+    .map((id) => element.ownerDocument.getElementById(id)?.textContent ?? '')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function readAssociatedLabelText(element: HTMLElement): string {
+  const labels = (element as HTMLInputElement).labels;
+  if (labels && labels.length > 0) {
+    const joined = Array.from(labels)
+      .map((label) => readVisibleText(label))
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (joined) {
+      return joined;
+    }
+  }
+  const id = element.getAttribute('id')?.trim();
+  if (id && element.ownerDocument) {
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
+    const explicit = element.ownerDocument.querySelector(`label[for="${escaped}"]`);
+    if (explicit) {
+      const text = readVisibleText(explicit);
+      if (text) {
+        return text;
+      }
+    }
+  }
+  const wrapping = element.closest('label');
+  return wrapping ? readVisibleText(wrapping) : '';
+}
+
+/**
+ * Best-effort accessible name shared by snapshots, target verification, and effect messages.
  */
 export function readElementLabel(element: HTMLElement): string {
   const candidates = [
+    readLabelledByText(element),
     element.getAttribute('aria-label'),
-    element.textContent,
+    readAssociatedLabelText(element),
+    readVisibleText(element),
     element.getAttribute('title'),
     element.getAttribute('placeholder'),
     (element as HTMLInputElement).value,
+    element.getAttribute('name'),
     element.id,
   ];
   for (const candidate of candidates) {
@@ -45,33 +110,6 @@ export function readElementLabel(element: HTMLElement): string {
     }
   }
   return '';
-}
-
-/**
- * True when the model's stated target plausibly names this element. Unlabelled elements pass
- * because there is nothing to compare against.
- */
-export function matchesTargetText(element: HTMLElement, target: string): boolean {
-  const wanted = normalizeText(target);
-  if (!wanted) {
-    return true;
-  }
-  const names = [
-    element.getAttribute('aria-label'),
-    element.textContent,
-    element.getAttribute('title'),
-    element.getAttribute('placeholder'),
-    element.getAttribute('name'),
-    element.id,
-    (element as HTMLInputElement).value,
-  ]
-    .map((name) => normalizeText(name ?? ''))
-    .filter(Boolean);
-
-  if (names.length === 0) {
-    return true;
-  }
-  return names.some((name) => name.includes(wanted) || wanted.includes(name));
 }
 
 export function readElementState(element: HTMLElement): ElementState {
@@ -132,7 +170,7 @@ export function describeEffect(input: {
 }): string {
   const name = input.label ? `[${input.index}] "${input.label}"` : `[${input.index}]`;
   if (!input.after) {
-    return `${name} is no longer on the page (it closed, moved, or the view changed).`;
+    return `${name} is gone from the page.`;
   }
 
   const diffs = Object.keys({ ...input.before, ...input.after })
@@ -143,7 +181,7 @@ export function describeEffect(input: {
     return `${name} changed: ${diffs.join('; ')}.`;
   }
   if (input.pageChanged) {
-    return `${name} itself is unchanged (${formatState(input.after)}), but the page changed. Read the new snapshot.`;
+    return `${name} unchanged (${formatState(input.after)}); page changed.`;
   }
-  return `Nothing changed: ${name} still has ${formatState(input.after)} and the page is identical. Do not repeat this action.`;
+  return `No change: ${name} still ${formatState(input.after)}; page identical.`;
 }

@@ -65,7 +65,7 @@ function createTestDomController(): {
     window.history.pushState({}, '', path);
   });
 
-  const controller = new BrowserDomController({
+  const controller = new BrowserDomController({ snapshotFormat: 'raw',
     pageController: mockPc,
     settleQuietMs: 0,
     navigate: onNavigate,
@@ -90,12 +90,12 @@ describe('LocalToolTransport and RemoteToolBridge', () => {
     vi.restoreAllMocks();
   });
 
-  it('LocalToolTransport forwards navigate, inspect_dom, dom_action, and highlight to BrowserDomController', async () => {
+  it('LocalToolTransport forwards navigate, get_current_page, dom_action, and highlight to BrowserDomController', async () => {
     const { controller, onNavigate } = createTestDomController();
     toDispose.push(controller);
     const transport = new LocalToolTransport(controller);
 
-    const inspected = await transport.executeBrowserTool('inspect_dom', {});
+    const inspected = await transport.executeBrowserTool('get_current_page', {});
     expect(inspected.ok).toBe(true);
     expect(inspected.snapshot?.content).toContain('[3]<button');
 
@@ -157,19 +157,19 @@ describe('LocalToolTransport and RemoteToolBridge', () => {
       // Simulate dropped response on the wire
     }, 150);
 
-    const pendingTimeout = bridge.executeBrowserTool('inspect_dom', {});
+    const pendingTimeout = bridge.executeBrowserTool('get_current_page', {});
     const timeoutExpectation = expect(pendingTimeout).rejects.toThrow(/timed out/i);
     await vi.advanceTimersByTimeAsync(160);
     await timeoutExpectation;
 
-    const pendingDisconnect = bridge.executeBrowserTool('inspect_dom', {});
+    const pendingDisconnect = bridge.executeBrowserTool('get_current_page', {});
     const disconnectExpectation = expect(pendingDisconnect).rejects.toThrow('Socket closed');
     bridge.rejectAll('Socket closed');
     await disconnectExpectation;
 
     // AbortSignal cancellation
     const abortController = new AbortController();
-    const pendingAborted = bridge.executeBrowserTool('inspect_dom', {}, abortController.signal);
+    const pendingAborted = bridge.executeBrowserTool('get_current_page', {}, abortController.signal);
     const abortExpectation = expect(pendingAborted).rejects.toThrow(/aborted/i);
     abortController.abort();
     await abortExpectation;
@@ -178,7 +178,7 @@ describe('LocalToolTransport and RemoteToolBridge', () => {
     const throwingBridge = new RemoteToolBridge(() => {
       throw new Error('Transport offline');
     }, 500);
-    await expect(throwingBridge.executeBrowserTool('inspect_dom', {})).rejects.toThrow(
+    await expect(throwingBridge.executeBrowserTool('get_current_page', {})).rejects.toThrow(
       'Transport offline',
     );
   });

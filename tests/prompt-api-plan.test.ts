@@ -1,84 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AppMap, PlanStep } from '../src/core/types.js';
+import type { PlanStep } from '../src/core/types.js';
 import { buildStaticSystemPrompt, buildTurnContextMessage } from '../src/core/prompt.js';
-import { inspectPage, searchMap } from '../src/tools/map-tools.js';
 import { executeApiAction } from '../src/tools/api-tool.js';
 import { PlanManager } from '../src/tools/plan-tool.js';
 
-const SAMPLE_APP_MAP: AppMap = {
-  appName: 'Acme SaaS',
-  pages: [
-    {
-      path: '/dashboard',
-      title: 'Dashboard',
-      description: 'Overview metrics and recent activity',
-      surfaces: [
-        {
-          name: 'Top Navigation',
-          description: 'Global bar with user profile menu',
-          elements: ['Profile button', 'Dark mode switch'],
-          actions: ['toggle_theme'],
-        },
-      ],
-      actions: ['get_metrics'],
-    },
-    {
-      path: '/settings',
-      title: 'Settings',
-      description: 'Account preferences and dark appearance controls',
-      surfaces: [
-        {
-          name: 'Appearance Panel',
-          description: 'Theme and contrast settings',
-          elements: ['Dark theme toggle', 'Save preferences button'],
-          actions: ['update_preferences'],
-        },
-      ],
-      actions: ['get_preferences'],
-    },
-  ],
-  actions: [
-    {
-      name: 'get_metrics',
-      description: 'Fetch dashboard KPI metrics',
-    },
-    {
-      name: 'toggle_theme',
-      description: 'Switch between light and dark mode',
-      paramsSchema: { type: 'object', properties: { dark: { type: 'boolean' } } },
-    },
-    {
-      name: 'get_preferences',
-      description: 'Load user account preferences',
-    },
-    {
-      name: 'update_preferences',
-      description: 'Persist user preferences',
-      destructive: false,
-    },
-  ],
-};
-
 describe('prompt builder', () => {
-  it('produces a deterministic static system prompt with compact TOC and core agent guidance', () => {
-    const first = buildStaticSystemPrompt(SAMPLE_APP_MAP);
-    const second = buildStaticSystemPrompt(SAMPLE_APP_MAP);
+  it('produces a deterministic, minimal static system prompt', () => {
+    const first = buildStaticSystemPrompt();
+    const second = buildStaticSystemPrompt();
 
     expect(first).toBe(second);
-    expect(first).toContain('/dashboard');
-    expect(first).toContain('/settings');
-    expect(first).toContain('get_metrics');
-    expect(first).toContain('toggle_theme');
-    expect(first).toContain('get_preferences');
-    expect(first).toContain('update_preferences');
-    expect(first.toLowerCase()).toContain('browser chat agent');
-    expect(first.toLowerCase()).toContain('disabled');
-    expect(first.toLowerCase()).toContain('plan');
+    expect(first).toContain('get_current_page');
+    expect(first.toLowerCase()).toContain('browser tab');
+    expect(first.length).toBeLessThan(1200);
+  });
+
+  it('carries no app-specific knowledge such as routes or API action names', () => {
+    expect(buildStaticSystemPrompt()).not.toMatch(/App Map|call_api|\/dashboard/);
   });
 
   it('includes custom instructions when provided without breaking determinism', () => {
-    const a = buildStaticSystemPrompt(SAMPLE_APP_MAP, { customInstructions: 'Always confirm billing changes.' });
-    const b = buildStaticSystemPrompt(SAMPLE_APP_MAP, { customInstructions: 'Always confirm billing changes.' });
+    const a = buildStaticSystemPrompt({ customInstructions: 'Always confirm billing changes.' });
+    const b = buildStaticSystemPrompt({ customInstructions: 'Always confirm billing changes.' });
 
     expect(a).toBe(b);
     expect(a).toContain('Always confirm billing changes.');
@@ -104,59 +47,6 @@ describe('prompt builder', () => {
     expect(withPlan).toContain('[completed] 1: Open profile menu');
     expect(withPlan).toContain('[in_progress] 2: Enable dark mode');
     expect(withPlan).toContain('Locate switch');
-  });
-});
-
-describe('map tools', () => {
-  it('searchMap matches pages, surfaces, elements, and actions case-insensitively', () => {
-    const res = searchMap(SAMPLE_APP_MAP, 'dark');
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-
-    expect(res.result.query).toBe('dark');
-    const kinds = new Set(res.result.matches.map((m) => m.kind));
-    expect(kinds.has('page')).toBe(true);
-    expect(kinds.has('element')).toBe(true);
-    expect(kinds.has('action')).toBe(true);
-
-    const surfaceRes = searchMap(SAMPLE_APP_MAP, 'Appearance');
-    expect(surfaceRes.ok).toBe(true);
-    if (!surfaceRes.ok) return;
-    expect(surfaceRes.result.matches.some((m) => m.kind === 'surface' && m.name === 'Appearance Panel')).toBe(true);
-  });
-
-  it('searchMap handles empty queries, non-matching queries, and limit', () => {
-    const empty = searchMap(SAMPLE_APP_MAP, '   ');
-    expect(empty).toEqual({ ok: true, result: { query: '   ', matches: [] } });
-
-    const missing = searchMap(SAMPLE_APP_MAP, 'nonexistent-xyz');
-    expect(missing).toEqual({ ok: true, result: { query: 'nonexistent-xyz', matches: [] } });
-
-    const limited = searchMap(SAMPLE_APP_MAP, 'dark', 2);
-    expect(limited.ok).toBe(true);
-    if (limited.ok) {
-      expect(limited.result.matches.length).toBe(2);
-    }
-  });
-
-  it('inspectPage returns page details with resolved actions and rejects unknown paths', () => {
-    const res = inspectPage(SAMPLE_APP_MAP, '/settings');
-    expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.result.path).toBe('/settings');
-      expect(res.result.title).toBe('Settings');
-      expect(res.result.resolvedActions.map((a) => a.name)).toEqual([
-        'get_preferences',
-        'update_preferences',
-      ]);
-    }
-
-    const unknown = inspectPage(SAMPLE_APP_MAP, '/missing');
-    expect(unknown.ok).toBe(false);
-    if (!unknown.ok) {
-      expect(unknown.errorCode).toBe('INVALID_ARGS');
-      expect(unknown.error).toContain('/missing');
-    }
   });
 });
 

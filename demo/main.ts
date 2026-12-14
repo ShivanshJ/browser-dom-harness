@@ -1,6 +1,7 @@
 import {
   BrowserDomController,
   BrowserDomHarness,
+  LocalStorageActionCache,
   LocalToolTransport,
   OpenAiCompatibleClient,
   type ChatMessage,
@@ -8,14 +9,20 @@ import {
   type LlmClient,
   type PlanStep,
 } from '../src/index.js';
-import {
-  DEMO_APP_MAP,
-  createDemoApiHandlers,
-  createInitialDemoState,
-  type DemoWorkspaceState,
-} from './app-map.js';
-import { createScriptedDemoLlm } from './scripted-llm.js';
-import { renderPromptInspector } from './prompt-inspector.js';
+import { createInitialDemoState, type DemoWorkspaceState } from './workspace-state.js';
+import { hydrateIcons, setButtonIcon } from './icons.js';
+import { bindLlmConfigForm } from './llm-config.js';
+import { TraceView } from './trace-view.js';
+import type { DemoAppDefinition, MountedDemoApp } from './apps/types.js';
+import opsAdmin from './apps/ops-admin.js';
+import travelBooking from './apps/travel-booking.js';
+import projectBoard from './apps/project-board.js';
+import workspaceSettings from './apps/workspace-settings.js';
+import teamInbox from './apps/team-inbox.js';
+import analyticsDashboard from './apps/analytics-dashboard.js';
+import storefront from './apps/storefront.js';
+
+export const demoApps: DemoAppDefinition[] = [opsAdmin, travelBooking, projectBoard, workspaceSettings, teamInbox, analyticsDashboard, storefront];
 
 export type DemoRoute = '/dashboard' | '/account' | '/billing';
 
@@ -510,57 +517,7 @@ export function mountDemoApp(
   };
 }
 
-function formatTraceEntry(event: HarnessEvent): { text: string; tone: 'neutral' | 'ok' | 'error' } {
-  switch (event.type) {
-    case 'run_start':
-      return { text: `[run_start] "${event.userMessage}"`, tone: 'neutral' };
-    case 'turn_start':
-      return { text: `[turn ${event.turn}] calling LLM...`, tone: 'neutral' };
-    case 'llm_request':
-      return { text: `[turn ${event.turn}] prompt: ${event.messages.length} messages`, tone: 'neutral' };
-    case 'tool_call':
-      return {
-        text: `[turn ${event.turn}] -> ${event.call.name}(${JSON.stringify(event.call.arguments)})`,
-        tone: 'neutral',
-      };
-    case 'tool_result': {
-      const res = event.result;
-      if (!res.ok) {
-        return {
-          text: `[turn ${event.turn}] <- ${event.call.name} FAILED [${res.errorCode}]: ${res.error}`,
-          tone: 'error',
-        };
-      }
-      const changedTag =
-        res.changed !== undefined ? ` changed=${String(res.changed)}` : '';
-      return {
-        text: `[turn ${event.turn}] <- ${event.call.name} OK${changedTag}`,
-        tone: 'ok',
-      };
-    }
-    case 'plan_updated':
-      return {
-        text: `[turn ${event.turn}] plan updated (${event.plan.length} steps)`,
-        tone: 'ok',
-      };
-    case 'assistant_message': {
-      const usage = event.usage
-        ? ` (in ${event.usage.promptTokens ?? '?'} tok, cached ${event.usage.cachedTokens ?? 0}, out ${event.usage.completionTokens ?? '?'})`
-        : '';
-      return {
-        text: event.content
-          ? `[turn ${event.turn}] assistant${usage}: ${event.content}`
-          : `[turn ${event.turn}] assistant requested ${event.toolCalls.length} tool(s)${usage}`,
-        tone: 'neutral',
-      };
-    }
-    case 'run_complete':
-      return {
-        text: `[run_complete] stopReason=${event.result.stopReason} turns=${event.result.turns}`,
-        tone: 'ok',
-      };
-  }
-}
+const ACTION_CACHE_PREFIX = 'dom-harness-demo:cache:';
 
 function renderPlanList(
   listEl: HTMLElement,
@@ -616,26 +573,65 @@ function bootPlayground(): void {
     return;
   }
 
-  const demoApp = mountDemoApp(workspaceHost);
+  let mountedDemo: MountedDemoApp | null = null;
+  let demoApp = mountDemoApp(workspaceHost);
+  const switchSelect = document.getElementById('demo-switcher-select') as HTMLSelectElement | null;
+  const resetSwitch = document.getElementById('demo-switcher-reset') as HTMLButtonElement | null;
+  const promptsSwitch = document.getElementById('demo-switcher-prompts') as HTMLButtonElement | null;
+  const promptsList = document.getElementById('demo-switcher-prompt-list') as HTMLElement | null;
+  let activeDefinition: DemoAppDefinition | null = null;
+  const setActiveExposure = (definition: DemoAppDefinition | null) => {
+    if (!definition || !mountedDemo) { delete (window as Window & { __app?: unknown }).__app; return; }
+    const exposed: { id: string; getState: () => unknown; reset: (seed?: number) => void; events: unknown[] } = {
+      id: definition.id,
+      getState: () => mountedDemo?.getState(),
+      reset: (seed?: number) => mountedDemo?.reset(seed),
+      get events() { return ((mountedDemo?.getState() as { events?: unknown[] } | undefined)?.events ?? []); },
+      set events(_value: unknown[]) { /* readonly view; app owns its event log */ },
+    };
+    (window as Window & { __app?: unknown }).__app = exposed;
+  };
+  if (switchSelect) {
+    for (const app of demoApps) { const option = document.createElement('option'); option.value = app.id; option.textContent = app.name; switchSelect.append(option); }
+    const switchTo = (id: string) => {
+      const definition = demoApps.find((app) => app.id === id);
+      if (!definition) return;
+      activeAbort?.abort();
+      mountedDemo?.dispose();
+      if (!activeDefinition) demoApp.dispose();
+      mountedDemo = definition.mount(workspaceHost, { doc: document, win: window });
+      activeDefinition = definition;
+      demoApp = { ...demoApp, navigate: (path: string) => mountedDemo?.navigate(path) };
+      switchSelect.value = id;
+      conversationHistory.length = 0;
+      chatMessages.replaceChildren(docElementWithText('div', 'chat-msg chat-msg-system', `${definition.name} is ready. Try one of its sample prompts.`));
+      chatInput.value = '';
+      planChecklist.replaceChildren(docElementWithText('li', 'plan-empty', 'Plans created via update_plan appear here.'));
+      planSummary.textContent = 'No active plan';
+      if (promptsList) {
+        promptsList.replaceChildren();
+        definition.samplePrompts.forEach((prompt) => { const button = document.createElement('button'); button.type='button'; button.textContent=prompt; button.className='dropdown-item'; button.addEventListener('click',()=>{chatInput.value=prompt;chatInput.focus();if(promptsList)promptsList.hidden=true;promptsSwitch?.setAttribute('aria-expanded','false');}); promptsList.append(button); });
+      }
+      setActiveExposure(definition);
+    };
+    switchSelect.addEventListener('change', () => switchTo(switchSelect.value));
+    resetSwitch?.addEventListener('click', () => mountedDemo?.reset());
+    promptsSwitch?.addEventListener('click', () => { if(promptsList){promptsList.hidden=!promptsList.hidden;promptsSwitch?.setAttribute('aria-expanded',String(!promptsList.hidden));} });
+    switchSelect.value = demoApps[0]!.id;
+  }
   const controller = new BrowserDomController({
     navigate: (path) => {
       demoApp.navigate(path);
     },
   });
   const transport = new LocalToolTransport(controller);
-  const apiHandlers = createDemoApiHandlers(demoApp.state, () => demoApp.refresh());
-  const scriptedLlm = createScriptedDemoLlm();
-
-  let llmMode: 'scripted' | 'openai' = 'scripted';
   let activeAbort: AbortController | null = null;
   const conversationHistory: ChatMessage[] = [];
 
-  const modeScriptedBtn = document.getElementById('mode-scripted-btn') as HTMLButtonElement;
-  const modeOpenAiBtn = document.getElementById('mode-openai-btn') as HTMLButtonElement;
-  const openAiPanel = document.getElementById('openai-config-panel') as HTMLElement;
-  const baseUrlInput = document.getElementById('openai-base-url') as HTMLInputElement;
-  const modelInput = document.getElementById('openai-model') as HTMLInputElement;
-  const apiKeyInput = document.getElementById('openai-api-key') as HTMLInputElement;
+  const baseUrlInput = document.getElementById('llm-base-url') as HTMLInputElement;
+  const modelInput = document.getElementById('llm-model') as HTMLInputElement;
+  const apiKeyInput = document.getElementById('llm-api-key') as HTMLInputElement;
+  const providerStatus = document.getElementById('llm-provider-status') as HTMLElement;
 
   const planChecklist = document.getElementById('plan-checklist') as HTMLElement;
   const planSummary = document.getElementById('plan-summary') as HTMLElement;
@@ -647,6 +643,17 @@ function bootPlayground(): void {
   const traceLog = document.getElementById('event-trace-log') as HTMLElement;
   const clearTraceBtn = document.getElementById('clear-trace-btn') as HTMLButtonElement;
 
+  if (switchSelect) {
+    const first = demoApps.find((app) => app.id === switchSelect.value) ?? demoApps[0]!;
+    demoApp.dispose();
+    mountedDemo = first.mount(workspaceHost, { doc: document, win: window });
+    activeDefinition = first;
+    demoApp = { ...demoApp, navigate: (path: string) => mountedDemo?.navigate(path) };
+    chatMessages.replaceChildren(docElementWithText('div', 'chat-msg chat-msg-system', `${first.name} is ready. Try one of its sample prompts.`));
+    if (promptsList) first.samplePrompts.forEach((prompt) => { const button=document.createElement('button');button.type='button';button.textContent=prompt;button.className='dropdown-item';button.addEventListener('click',()=>{chatInput.value=prompt;chatInput.focus();promptsList.hidden=true;promptsSwitch?.setAttribute('aria-expanded','false');});promptsList.append(button); });
+    setActiveExposure(first);
+  }
+
   const appendMessage = (
     kind: 'user' | 'assistant' | 'error',
     text: string,
@@ -657,41 +664,72 @@ function bootPlayground(): void {
   };
 
   const traceEvents: HarnessEvent[] = [];
+  const traceView = new TraceView(traceLog);
   const appendTrace = (event: HarnessEvent) => {
     traceEvents.push(event);
-    if (event.type === 'llm_request') {
-      console.debug(`[dom-harness] turn ${event.turn} prompt`, event.messages, event.tools);
-      traceLog.append(renderPromptInspector(event));
-      traceLog.scrollTop = traceLog.scrollHeight;
-      return;
+    traceView.push(event);
+  };
+
+  const llmConfig = bindLlmConfigForm({
+    apiKeyInput,
+    baseUrlInput,
+    modelInput,
+    statusEl: providerStatus,
+  });
+  hydrateIcons(document);
+  clearTraceBtn.addEventListener('click', () => {
+    traceView.clear();
+    traceEvents.length = 0;
+  });
+  const tracePanel = traceLog.closest('.trace-panel') as HTMLElement;
+  const tracePanelPlaceholder = document.createComment('trace-panel');
+  const traceBackdrop = document.createElement('div');
+  traceBackdrop.className = 'trace-backdrop';
+  traceBackdrop.hidden = true;
+  document.body.append(traceBackdrop);
+  const expandTraceBtn = document.getElementById('expand-trace-btn') as HTMLButtonElement;
+  const setTraceExpanded = (expanded: boolean) => {
+    if (expanded && tracePanel.parentElement !== document.body) {
+      tracePanel.parentElement?.insertBefore(tracePanelPlaceholder, tracePanel);
+      document.body.append(tracePanel);
+    } else if (!expanded && tracePanelPlaceholder.parentElement) {
+      tracePanelPlaceholder.parentElement.insertBefore(tracePanel, tracePanelPlaceholder);
+      tracePanelPlaceholder.remove();
     }
-    const formatted = formatTraceEntry(event);
-    const toneClass =
-      formatted.tone === 'error'
-        ? ' is-error'
-        : formatted.tone === 'ok'
-          ? ' is-ok'
-          : '';
-    const line = docElementWithText('div', `trace-entry${toneClass}`, formatted.text);
-    traceLog.append(line);
+    traceBackdrop.hidden = !expanded;
+    tracePanel.classList.toggle('is-expanded', expanded);
+    setButtonIcon(expandTraceBtn, expanded ? 'x' : 'maximize');
+    const label = expanded ? 'Close trace' : 'Expand trace';
+    expandTraceBtn.title = label;
+    expandTraceBtn.setAttribute('aria-label', label);
+    expandTraceBtn.setAttribute('aria-expanded', String(expanded));
     traceLog.scrollTop = traceLog.scrollHeight;
   };
-
-  const setMode = (nextMode: 'scripted' | 'openai') => {
-    llmMode = nextMode;
-    const isScripted = nextMode === 'scripted';
-    modeScriptedBtn.classList.toggle('is-active', isScripted);
-    modeScriptedBtn.setAttribute('aria-pressed', String(isScripted));
-    modeOpenAiBtn.classList.toggle('is-active', !isScripted);
-    modeOpenAiBtn.setAttribute('aria-pressed', String(!isScripted));
-    openAiPanel.hidden = isScripted;
-  };
-
-  modeScriptedBtn.addEventListener('click', () => setMode('scripted'));
-  modeOpenAiBtn.addEventListener('click', () => setMode('openai'));
-  clearTraceBtn.addEventListener('click', () => {
-    traceLog.replaceChildren();
-    traceEvents.length = 0;
+  expandTraceBtn.addEventListener('click', () =>
+    setTraceExpanded(!tracePanel.classList.contains('is-expanded')),
+  );
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && tracePanel.classList.contains('is-expanded')) {
+      setTraceExpanded(false);
+    }
+  });
+  document.addEventListener('mousedown', (event) => {
+    const target = event.target as Node;
+    if (tracePanel.classList.contains('is-expanded') && traceBackdrop.contains(target)) {
+      setTraceExpanded(false);
+    }
+  });
+  const actionCacheStore = new LocalStorageActionCache(ACTION_CACHE_PREFIX);
+  const clearCacheBtn = document.getElementById('clear-cache-btn') as HTMLButtonElement;
+  clearCacheBtn.addEventListener('click', () => {
+    try {
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith(ACTION_CACHE_PREFIX))
+        .forEach((key) => localStorage.removeItem(key));
+    } catch {
+      // Storage may be blocked; nothing cached in that case.
+    }
+    appendTrace({ type: 'cache', status: 'miss', key: '*', steps: 0, reason: 'cache cleared' });
   });
   const downloadTraceBtn = document.getElementById('download-trace-btn') as HTMLButtonElement;
   downloadTraceBtn.addEventListener('click', () => {
@@ -704,19 +742,12 @@ function bootPlayground(): void {
   });
 
   const resolveLlmClient = (): LlmClient | null => {
-    if (llmMode === 'scripted') {
-      return scriptedLlm;
-    }
-    const apiKey = apiKeyInput.value.trim();
-    if (!apiKey) {
-      appendMessage('error', 'Enter an OpenAI API key in the Live OpenAI panel to send live requests.');
+    const problem = llmConfig.validate();
+    if (problem) {
+      appendMessage('error', problem);
       return null;
     }
-    return new OpenAiCompatibleClient({
-      baseURL: baseUrlInput.value.trim() || 'https://api.openai.com/v1',
-      apiKey,
-      model: modelInput.value.trim() || 'gpt-4o-mini',
-    });
+    return new OpenAiCompatibleClient(llmConfig.read());
   };
 
   const setRunning = (running: boolean) => {
@@ -743,10 +774,9 @@ function bootPlayground(): void {
 
     const harness = new BrowserDomHarness({
       llm,
-      appMap: DEMO_APP_MAP,
       transport,
-      apiHandlers,
       maxTurns: 10,
+      actionCache: { store: actionCacheStore },
     });
 
     const unsubscribe = harness.subscribe((event) => {
@@ -795,14 +825,6 @@ function bootPlayground(): void {
     activeAbort?.abort();
   });
 
-  for (const chip of Array.from(document.querySelectorAll<HTMLButtonElement>('.prompt-chip'))) {
-    chip.addEventListener('click', () => {
-      const prompt = chip.dataset.prompt ?? '';
-      if (prompt) {
-        void runPrompt(prompt);
-      }
-    });
-  }
 }
 
 if (typeof document !== 'undefined') {

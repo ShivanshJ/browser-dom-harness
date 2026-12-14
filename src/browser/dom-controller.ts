@@ -3,7 +3,9 @@ import type {
   PageControllerConfig,
 } from '@page-agent/page-controller';
 import type {
+  ActedElement,
   DomActionInput,
+  ElementLocator,
   DomActionOp,
   DomSnapshot,
   ToolResult,
@@ -15,9 +17,13 @@ import {
   isElementReadOnly,
 } from './actionability.js';
 import {
+  compactSnapshotContent,
+  computeAccessibleName,
+  computeRole,
+} from './compact-snapshot.js';
+import {
   describeEffect,
   isAlreadySelectedChoice,
-  matchesTargetText,
   readElementLabel,
   readElementState,
 } from './element-state.js';
@@ -73,6 +79,38 @@ interface DomActionResult {
   message: string;
   /** What happened to the target element itself, so the model can verify progress. */
   effect?: string;
+  /** Who was acted on and its state afterwards; the harness records this for action caching. */
+  element?: ActedElement;
+}
+
+const INDEX_IN_SNAPSHOT = /^\t*\*?\[(\d+)\]/gm;
+
+function normalizeName(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function describeActedElement(element: HTMLElement): ActedElement {
+  const role = computeRole(element);
+  const testId = element.getAttribute('data-testid') ?? undefined;
+  return {
+    role,
+    name: computeAccessibleName(element, role),
+    ...(element.id ? { id: element.id } : {}),
+    ...(testId ? { testId } : {}),
+    state: readElementState(element),
+  };
+}
+
+function matchesLocator(element: HTMLElement, locator: ElementLocator): boolean {
+  if (locator.id && element.id) return element.id === locator.id;
+  if (locator.testId && element.hasAttribute('data-testid')) {
+    return element.getAttribute('data-testid') === locator.testId;
+  }
+  const role = computeRole(element);
+  return (
+    role === locator.role &&
+    normalizeName(computeAccessibleName(element, role)) === normalizeName(locator.name)
+  );
 }
 
 const DISPOSED_ERROR = 'BrowserDomController has been disposed.';
@@ -136,6 +174,11 @@ export interface BrowserDomControllerOptions {
   viewportExpansion?: number;
   pageController?: PageControllerLike;
   navigatorController?: NavigatorController;
+  /**
+   * `compact` (default) sends role + accessible name + state per element, roughly half the tokens.
+   * `raw` sends page-controller's HTML-like lines with attributes.
+   */
+  snapshotFormat?: 'compact' | 'raw';
 }
 
 function fnv1aHash(input: string): string {
@@ -389,6 +432,7 @@ export class BrowserDomController {
   private readonly ignoreSelectors: string[];
   private readonly settleQuietMs: number;
   private readonly settleMaxMs: number;
+  private readonly snapshotFormat: 'compact' | 'raw';
   private readonly customNavigate?: (path: string) => Promise<void> | void;
   private readonly interactiveBlacklist: Element[] = [];
   private readonly interactiveWhitelist: Element[] = [];
@@ -412,6 +456,7 @@ export class BrowserDomController {
     ];
     this.settleQuietMs = options.settleQuietMs ?? DEFAULT_SETTLE_QUIET_MS;
     this.settleMaxMs = options.settleMaxMs ?? DEFAULT_SETTLE_MAX_MS;
+    this.snapshotFormat = options.snapshotFormat ?? 'compact';
     this.customNavigate = options.navigate;
     this.navigatorController =
       options.navigatorController ??
@@ -695,7 +740,15 @@ export class BrowserDomController {
     op: 'click' | 'input' | 'select',
     input: DomActionInput,
   ): Promise<ToolResult<DomActionResult>> {
-    const index = input.index;
+    const index = input.locator ? await this.findIndexByLocator(input.locator) : input.index;
+    if (input.locator && index === null) {
+      return {
+        ok: false,
+        errorCode: 'ELEMENT_NOT_FOUND',
+        error: `No element matches ${JSON.stringify(input.locator)} on this page.`,
+        snapshot: this.lastSnapshot ?? undefined,
+      };
+    }
     if (typeof index !== 'number' || !Number.isInteger(index)) {
       return {
         ok: false,
@@ -727,14 +780,18 @@ export class BrowserDomController {
 
     const target = element!;
     const label = readElementLabel(target);
-    if (typeof input.target === 'string' && !matchesTargetText(target, input.target)) {
+
+    if (input.expectedState && this.isInExpectedState(target, input.expectedState)) {
       return {
-        ok: false,
-        errorCode: 'ELEMENT_MISMATCH',
-        error:
-          `Index ${index} is ${label ? `"${label}"` : describeElement(target)}, not "${input.target}". ` +
-          'Indices change after every action. Find the element whose text matches in the latest snapshot and use its index.',
+        ok: true,
+        result: {
+          op,
+          message: 'Skipped.',
+          effect: `[${index}] "${label}" is already in the recorded end state.`,
+          element: describeActedElement(target),
+        },
         snapshot: await this.captureSnapshotSafe(),
+        changed: false,
       };
     }
 
@@ -745,10 +802,8 @@ export class BrowserDomController {
         result: {
           op,
           message: 'Not clicked.',
-          effect:
-            `[${index}] "${label}" is already selected (${Object.entries(readElementState(target))
-              .map(([k, v]) => `${k}=${v}`)
-              .join(', ')}). ` + 'If this is the goal state, the task is done.',
+          effect: `[${index}] "${label}" is already selected; clicking it does nothing.`,
+          element: describeActedElement(target),
         },
         snapshot,
         changed: false,
@@ -780,7 +835,7 @@ export class BrowserDomController {
       };
     }
 
-    return this.finalizeAction(op, prevHash, actionResult, (pageChanged) =>
+    const result = await this.finalizeAction(op, prevHash, actionResult, (pageChanged) =>
       describeEffect({
         index,
         label,
@@ -789,6 +844,28 @@ export class BrowserDomController {
         pageChanged,
       }),
     );
+    if (result.ok) {
+      result.result.element = { ...describeActedElement(target), state: target.isConnected ? readElementState(target) : {} };
+    }
+    return result;
+  }
+
+  private isInExpectedState(element: HTMLElement, expected: Record<string, string>): boolean {
+    const entries = Object.entries(expected);
+    if (entries.length === 0) return false;
+    const current = readElementState(element);
+    return entries.every(([key, value]) => current[key] === value);
+  }
+
+  private async findIndexByLocator(locator: ElementLocator): Promise<number | null> {
+    const snapshot = await this.captureSnapshotSafe();
+    if (!snapshot) return null;
+    for (const match of snapshot.content.matchAll(INDEX_IN_SNAPSHOT)) {
+      const index = Number(match[1]);
+      const element = this.resolveSafeElement(index);
+      if (element && matchesLocator(element, locator)) return index;
+    }
+    return null;
   }
 
   private async executeScroll(
@@ -1065,9 +1142,11 @@ export class BrowserDomController {
     const pageController = await this.loadPageController();
     this.refreshFilterLists();
     const state = await pageController.getBrowserState();
-    const content = annotateBooleanControlAttributes(state.content, (idx) =>
-      this.resolveSafeElement(idx),
-    );
+    const resolve = (idx: number) => this.resolveSafeElement(idx);
+    const content =
+      this.snapshotFormat === 'compact'
+        ? compactSnapshotContent(state.content, resolve)
+        : annotateBooleanControlAttributes(state.content, resolve);
     const snapshot: DomSnapshot = {
       url: state.url,
       title: state.title,

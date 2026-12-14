@@ -8,7 +8,6 @@ import {
   pruneStaleSnapshots,
 } from '../src/core/context.js';
 import type {
-  AppMap,
   BrowserToolName,
   ChatMessage,
   DomSnapshot,
@@ -20,37 +19,6 @@ import type {
   ToolSchema,
   ToolTransport,
 } from '../src/core/types.js';
-
-const TEST_APP_MAP: AppMap = {
-  appName: 'Acme Cloud',
-  pages: [
-    {
-      path: '/dashboard',
-      title: 'Dashboard',
-      description: 'Main workspace dashboard with top profile bar',
-      surfaces: [
-        {
-          name: 'Header',
-          description: 'Global user bar',
-          elements: ['Profile button', 'Dark mode switch'],
-        },
-      ],
-    },
-    {
-      path: '/account',
-      title: 'Account Settings',
-      description: 'User profile email and account actions',
-      actions: ['delete_account'],
-    },
-  ],
-  actions: [
-    {
-      name: 'delete_account',
-      description: 'Permanently delete the user account',
-      destructive: true,
-    },
-  ],
-};
 
 function makeSnapshot(url: string, content: string, hash: string): DomSnapshot {
   return {
@@ -113,7 +81,6 @@ function createHarness(
   },
 ): BrowserDomHarness {
   return new BrowserDomHarness({
-    appMap: TEST_APP_MAP,
     ...overrides,
   });
 }
@@ -129,12 +96,12 @@ describe('context utilities', () => {
       {
         role: 'assistant',
         content: '',
-        toolCalls: [{ id: 'c1', name: 'inspect_dom', arguments: {} }],
+        toolCalls: [{ id: 'c1', name: 'get_current_page', arguments: {} }],
       },
       {
         role: 'tool',
         toolCallId: 'c1',
-        toolName: 'inspect_dom',
+        toolName: 'get_current_page',
         content: JSON.stringify({
           ok: true,
           result: { url: 'https://app.test/a', title: 'A' },
@@ -241,7 +208,7 @@ describe('BrowserDomHarness ReAct loop', () => {
     const transport: ToolTransport = {
       executeBrowserTool: vi.fn(
         async (name: BrowserToolName, args: Record<string, unknown>): Promise<ToolResult> => {
-          if (name === 'inspect_dom') {
+          if (name === 'get_current_page') {
             return {
               ok: true,
               result: { url: snapInitial.url, title: snapInitial.title },
@@ -273,7 +240,7 @@ describe('BrowserDomHarness ReAct loop', () => {
     const { llm, calls } = createScriptedLlm([
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-1', name: 'inspect_dom', arguments: {} }],
+        toolCalls: [{ id: 'tc-1', name: 'get_current_page', arguments: {} }],
       }),
       () => ({
         content: '',
@@ -303,11 +270,8 @@ describe('BrowserDomHarness ReAct loop', () => {
     for (const call of calls) {
       expect(call.parallelToolCalls).toBe(false);
       expect(call.tools.map((t) => t.name)).toEqual([
-        'search_map',
-        'inspect_page',
-        'call_api',
+        'get_current_page',
         'navigate',
-        'inspect_dom',
         'dom_action',
         'highlight',
         'update_plan',
@@ -575,7 +539,7 @@ describe('BrowserDomHarness ReAct loop', () => {
 
     const thirdPayload = JSON.parse(turn4ToolMsgs[2].content);
     expect(thirdPayload.errorCode).toBe('ELEMENT_DISABLED');
-    expect(thirdPayload.error).toMatch(/attempted twice|repeat|pivot|precondition/i);
+    expect(thirdPayload.error).toMatch(/3 times in a row/);
   });
 
   it('enforces beforeToolCall safety gate and returns BLOCKED_BY_HOOK without invoking handler', async () => {
@@ -646,7 +610,7 @@ describe('BrowserDomHarness ReAct loop', () => {
     const { llm, calls } = createScriptedLlm([
       () => ({
         content: '',
-        toolCalls: [{ id: 'tc-1', name: 'inspect_dom', arguments: {} }],
+        toolCalls: [{ id: 'tc-1', name: 'get_current_page', arguments: {} }],
       }),
       () => ({
         content: '',
@@ -683,9 +647,9 @@ describe('BrowserDomHarness ReAct loop', () => {
 
     // 1. maxTurns cap
     const infiniteLlm = createScriptedLlm([
-      () => ({ content: '', toolCalls: [{ id: '1', name: 'inspect_dom', arguments: {} }] }),
-      () => ({ content: '', toolCalls: [{ id: '2', name: 'inspect_dom', arguments: {} }] }),
-      () => ({ content: '', toolCalls: [{ id: '3', name: 'inspect_dom', arguments: {} }] }),
+      () => ({ content: '', toolCalls: [{ id: '1', name: 'get_current_page', arguments: {} }] }),
+      () => ({ content: '', toolCalls: [{ id: '2', name: 'get_current_page', arguments: {} }] }),
+      () => ({ content: '', toolCalls: [{ id: '3', name: 'get_current_page', arguments: {} }] }),
     ]);
 
     const cappedHarness = createHarness({
@@ -716,13 +680,13 @@ describe('BrowserDomHarness ReAct loop', () => {
     const midAbortLlm = createScriptedLlm([
       () => ({
         content: '',
-        toolCalls: [{ id: 'a1', name: 'inspect_dom', arguments: {} }],
+        toolCalls: [{ id: 'a1', name: 'get_current_page', arguments: {} }],
       }),
       () => {
         midAbortController.abort();
         return {
           content: '',
-          toolCalls: [{ id: 'a2', name: 'inspect_dom', arguments: {} }],
+          toolCalls: [{ id: 'a2', name: 'get_current_page', arguments: {} }],
         };
       },
     ]);
@@ -865,7 +829,7 @@ describe('BrowserDomHarness ReAct loop', () => {
     // Older snapshot preserved when pruneSnapshots is false
     expect(JSON.parse(turn4ToolMsgs[0].content).snapshot.content).toBe('KEEP_OLD_SNAPSHOT');
     // Recovery nudge attached to third no-change call even with key reordering on attempt 2
-    expect(JSON.parse(turn4ToolMsgs[2].content).recoveryNudge).toMatch(/attempted twice/i);
+    expect(JSON.parse(turn4ToolMsgs[2].content).recoveryNudge).toMatch(/3 times in a row/);
     // transformContext ran
     expect(calls[3].messages.at(-1)?.content).toBe('EXTRA_CONTEXT');
   });
