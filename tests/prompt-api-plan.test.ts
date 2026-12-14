@@ -3,16 +3,36 @@ import type { PlanStep } from '../src/core/types.js';
 import { buildStaticSystemPrompt, buildTurnContextMessage } from '../src/core/prompt.js';
 import { executeApiAction } from '../src/tools/api-tool.js';
 import { PlanManager } from '../src/tools/plan-tool.js';
+import { CORE_TOOL_SCHEMAS, createToolRegistry } from '../src/tools/registry.js';
 
 describe('prompt builder', () => {
-  it('produces a deterministic, minimal static system prompt', () => {
+  it('produces a deterministic, minimal static system prompt without hardcoding tool names', () => {
     const first = buildStaticSystemPrompt();
     const second = buildStaticSystemPrompt();
 
     expect(first).toBe(second);
-    expect(first).toContain('get_current_page');
     expect(first.toLowerCase()).toContain('browser tab');
     expect(first.length).toBeLessThan(1200);
+    // Tool schemas are the single source of truth; the static prompt must not drift by naming individual tools.
+    for (const schema of CORE_TOOL_SCHEMAS) {
+      expect(schema.description.trim().length).toBeGreaterThan(0);
+      expect(first).not.toContain(schema.name);
+    }
+  });
+
+  it('registers an executor for every core tool schema', async () => {
+    const transport = {
+      executeBrowserTool: vi.fn(async () => ({ ok: true as const, result: {} })),
+    };
+    const registry = createToolRegistry({
+      transport,
+      planManager: new PlanManager(),
+    });
+    expect(registry.schemas.map((s) => s.name)).toEqual(CORE_TOOL_SCHEMAS.map((s) => s.name));
+    for (const schema of CORE_TOOL_SCHEMAS) {
+      const res = await registry.execute({ id: `call-${schema.name}`, name: schema.name, arguments: {} });
+      expect(res.ok ? 'ok' : res.errorCode).not.toBe('UNKNOWN_TOOL');
+    }
   });
 
   it('carries no app-specific knowledge such as routes or API action names', () => {

@@ -2,8 +2,8 @@ import type { PlanStep } from './types.js';
 
 const BASE_INSTRUCTIONS = [
   "You are an AI agent running inside the user's browser tab. Complete the user's request by reading and operating the page they are viewing.",
-  '- `get_current_page` lists the page as `[index] role "name" state` lines. On a large page pass `query` (keywords and synonyms) to see only the matching lines.',
-  '- Indices change after every action: act on the latest snapshot only. Links show their destination as `→/path`; use `navigate` to follow one.',
+  '- Page snapshots list interactive controls as `[index] role "name" state` lines; links show their destination as `→/path`.',
+  '- Indices change after page mutations: act on the latest snapshot only. Choose tools from their schemas and descriptions.',
   '- Every action reports whether it worked and what changed. On failure, read the error and adapt rather than repeating the call.',
   '- Stop when the request is done or cannot be done, and reply briefly.',
 ].join('\n');
