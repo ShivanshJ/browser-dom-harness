@@ -1,5 +1,47 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { demoApps } from '../demo/main.js';
+import { bootPlayground, demoApps } from '../demo/main.js';
+
+function setupPlaygroundDom(): void {
+  document.body.innerHTML = `
+    <div id="playground-layout" class="playground-layout">
+      <section class="workspace-column">
+        <div class="demo-switcher" data-dom-harness-ignore="true">
+          <label for="demo-switcher-select">Demo app</label>
+          <select id="demo-switcher-select" aria-label="Select demo application"></select>
+          <button id="demo-switcher-reset" type="button">Reset</button>
+          <button id="demo-switcher-prompts" type="button" aria-expanded="false">Prompts</button>
+          <div id="demo-switcher-prompt-list" hidden></div>
+        </div>
+        <main id="workspace-host" class="workspace-host"></main>
+      </section>
+      <aside id="chat-widget" class="chat-widget" data-dom-harness-ignore="true">
+        <section id="llm-config-panel">
+          <input id="llm-api-key" type="password" />
+          <p id="llm-provider-status"></p>
+          <input id="llm-base-url" type="url" />
+          <input id="llm-model" type="text" />
+        </section>
+        <section class="plan-panel">
+          <span id="plan-summary">No active plan</span>
+          <ul id="plan-checklist"></ul>
+        </section>
+        <section id="chat-messages"></section>
+        <form id="chat-form">
+          <input id="chat-input" type="text" />
+          <button id="chat-send-btn" type="submit">Send</button>
+          <button id="chat-abort-btn" type="button" hidden>Stop</button>
+        </form>
+        <section class="trace-panel">
+          <button id="clear-cache-btn" type="button"></button>
+          <button id="download-trace-btn" type="button"></button>
+          <button id="clear-trace-btn" type="button"></button>
+          <button id="expand-trace-btn" type="button"></button>
+          <div id="event-trace-log"></div>
+        </section>
+      </aside>
+    </div>
+  `;
+}
 
 describe('demo application registry and lifecycle', () => {
   const mounted: Array<{ dispose(): void }> = [];
@@ -9,6 +51,7 @@ describe('demo application registry and lifecycle', () => {
       mounted.pop()?.dispose();
     }
     document.body.replaceChildren();
+    delete (window as Window & { __app?: unknown }).__app;
     window.history.replaceState({}, '', '/');
     vi.restoreAllMocks();
   });
@@ -113,5 +156,71 @@ describe('demo application registry and lifecycle', () => {
     expect(host.textContent).toContain('StormShell Lite');
     expect(host.querySelector('[aria-label="Blue"]')).not.toBeNull();
     mounted.pop()?.dispose();
+  });
+
+  it('boots into the first demo app without leaving legacy workspace DOM behind and switches via dropdown immediately', () => {
+    setupPlaygroundDom();
+
+    bootPlayground();
+
+    const host = document.getElementById('workspace-host')!;
+    const select = document.getElementById('demo-switcher-select') as HTMLSelectElement;
+
+    // Initial mount must not leave the legacy Acme Workspace shell above the active demo app.
+    expect(host.querySelector('.workspace-shell')).toBeNull();
+    expect(host.childElementCount).toBe(1);
+    expect(host.textContent).toContain('Ops Admin Console');
+
+    // Selecting any app in the dropdown must mount it immediately without clicking Reset.
+    for (const expected of [
+      { id: 'travel-booking', marker: 'Where would you like to go?' },
+      { id: 'project-board', marker: 'Product launch' },
+      { id: 'workspace-settings', marker: 'Workspace settings' },
+      { id: 'team-inbox', marker: 'Team Inbox' },
+      { id: 'analytics-dashboard', marker: 'Revenue overview' },
+      { id: 'storefront', marker: 'Northstar Outdoor' },
+      { id: 'ops-admin', marker: 'Ops Admin Console' },
+    ]) {
+      select.value = expected.id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+
+      expect(host.querySelector('.workspace-shell')).toBeNull();
+      expect(host.childElementCount).toBe(1);
+      expect(host.textContent).toContain(expected.marker);
+      expect((window as Window & { __app?: { id: string } }).__app?.id).toBe(expected.id);
+    }
+  });
+
+  it('switches away from analytics-dashboard even when window.clearTimeout enforces receiver binding', () => {
+    setupPlaygroundDom();
+
+    const realClearTimeout = window.clearTimeout.bind(window);
+    vi.spyOn(window, 'clearTimeout').mockImplementation(function (this: unknown, id?: number) {
+      if (this !== window) {
+        throw new TypeError('Illegal invocation');
+      }
+      realClearTimeout(id);
+    });
+
+    bootPlayground();
+
+    const host = document.getElementById('workspace-host')!;
+    const select = document.getElementById('demo-switcher-select') as HTMLSelectElement;
+
+    select.value = 'analytics-dashboard';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(host.textContent).toContain('Revenue overview');
+
+    // Trigger a timer in analytics-dashboard so dispose() clears it.
+    const rangeSelect = host.querySelector('#bi-range') as HTMLSelectElement;
+    rangeSelect.value = '90d';
+    rangeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // Switching to another app must not throw Illegal invocation.
+    select.value = 'storefront';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+
+    expect(host.childElementCount).toBe(1);
+    expect(host.textContent).toContain('Northstar Outdoor');
   });
 });

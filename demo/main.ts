@@ -513,6 +513,7 @@ export function mountDemoApp(
     refresh: () => render(),
     dispose: () => {
       win.removeEventListener('popstate', onPopState);
+      shell.remove();
     },
   };
 }
@@ -566,7 +567,42 @@ function docElementWithText(tag: string, className: string, text: string): HTMLE
   return el;
 }
 
-function bootPlayground(): void {
+function populateDemoSwitcher(select: HTMLSelectElement): void {
+  select.replaceChildren();
+  for (const app of demoApps) {
+    const option = document.createElement('option');
+    option.value = app.id;
+    option.textContent = app.name;
+    select.append(option);
+  }
+}
+
+function renderSamplePrompts(
+  list: HTMLElement,
+  prompts: readonly string[],
+  input: HTMLInputElement,
+  toggle: HTMLButtonElement | null,
+): void {
+  list.replaceChildren();
+  list.hidden = true;
+  toggle?.setAttribute('aria-expanded', 'false');
+
+  for (const prompt of prompts) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = prompt;
+    button.className = 'dropdown-item';
+    button.addEventListener('click', () => {
+      input.value = prompt;
+      input.focus();
+      list.hidden = true;
+      toggle?.setAttribute('aria-expanded', 'false');
+    });
+    list.append(button);
+  }
+}
+
+export function bootPlayground(): void {
   const workspaceHost = document.getElementById('workspace-host');
   const chatWidget = document.getElementById('chat-widget');
   if (!workspaceHost || !chatWidget) {
@@ -574,54 +610,35 @@ function bootPlayground(): void {
   }
 
   let mountedDemo: MountedDemoApp | null = null;
-  let demoApp = mountDemoApp(workspaceHost);
+  let activeDefinition: DemoAppDefinition | null = null;
+  let navigateApp: (path: string) => void = () => {};
   const switchSelect = document.getElementById('demo-switcher-select') as HTMLSelectElement | null;
   const resetSwitch = document.getElementById('demo-switcher-reset') as HTMLButtonElement | null;
   const promptsSwitch = document.getElementById('demo-switcher-prompts') as HTMLButtonElement | null;
   const promptsList = document.getElementById('demo-switcher-prompt-list') as HTMLElement | null;
-  let activeDefinition: DemoAppDefinition | null = null;
+
   const setActiveExposure = (definition: DemoAppDefinition | null) => {
-    if (!definition || !mountedDemo) { delete (window as Window & { __app?: unknown }).__app; return; }
+    if (!definition || !mountedDemo) {
+      delete (window as Window & { __app?: unknown }).__app;
+      return;
+    }
     const exposed: { id: string; getState: () => unknown; reset: (seed?: number) => void; events: unknown[] } = {
       id: definition.id,
       getState: () => mountedDemo?.getState(),
       reset: (seed?: number) => mountedDemo?.reset(seed),
-      get events() { return ((mountedDemo?.getState() as { events?: unknown[] } | undefined)?.events ?? []); },
-      set events(_value: unknown[]) { /* readonly view; app owns its event log */ },
+      get events() {
+        return ((mountedDemo?.getState() as { events?: unknown[] } | undefined)?.events ?? []);
+      },
+      set events(_value: unknown[]) {
+        /* readonly view; app owns its event log */
+      },
     };
     (window as Window & { __app?: unknown }).__app = exposed;
   };
-  if (switchSelect) {
-    for (const app of demoApps) { const option = document.createElement('option'); option.value = app.id; option.textContent = app.name; switchSelect.append(option); }
-    const switchTo = (id: string) => {
-      const definition = demoApps.find((app) => app.id === id);
-      if (!definition) return;
-      activeAbort?.abort();
-      mountedDemo?.dispose();
-      if (!activeDefinition) demoApp.dispose();
-      mountedDemo = definition.mount(workspaceHost, { doc: document, win: window });
-      activeDefinition = definition;
-      demoApp = { ...demoApp, navigate: (path: string) => mountedDemo?.navigate(path) };
-      switchSelect.value = id;
-      conversationHistory.length = 0;
-      chatMessages.replaceChildren(docElementWithText('div', 'chat-msg chat-msg-system', `${definition.name} is ready. Try one of its sample prompts.`));
-      chatInput.value = '';
-      planChecklist.replaceChildren(docElementWithText('li', 'plan-empty', 'Plans created via update_plan appear here.'));
-      planSummary.textContent = 'No active plan';
-      if (promptsList) {
-        promptsList.replaceChildren();
-        definition.samplePrompts.forEach((prompt) => { const button = document.createElement('button'); button.type='button'; button.textContent=prompt; button.className='dropdown-item'; button.addEventListener('click',()=>{chatInput.value=prompt;chatInput.focus();if(promptsList)promptsList.hidden=true;promptsSwitch?.setAttribute('aria-expanded','false');}); promptsList.append(button); });
-      }
-      setActiveExposure(definition);
-    };
-    switchSelect.addEventListener('change', () => switchTo(switchSelect.value));
-    resetSwitch?.addEventListener('click', () => mountedDemo?.reset());
-    promptsSwitch?.addEventListener('click', () => { if(promptsList){promptsList.hidden=!promptsList.hidden;promptsSwitch?.setAttribute('aria-expanded',String(!promptsList.hidden));} });
-    switchSelect.value = demoApps[0]!.id;
-  }
+
   const controller = new BrowserDomController({
     navigate: (path) => {
-      demoApp.navigate(path);
+      navigateApp(path);
     },
   });
   const transport = new LocalToolTransport(controller);
@@ -644,14 +661,59 @@ function bootPlayground(): void {
   const clearTraceBtn = document.getElementById('clear-trace-btn') as HTMLButtonElement;
 
   if (switchSelect) {
-    const first = demoApps.find((app) => app.id === switchSelect.value) ?? demoApps[0]!;
-    demoApp.dispose();
-    mountedDemo = first.mount(workspaceHost, { doc: document, win: window });
-    activeDefinition = first;
-    demoApp = { ...demoApp, navigate: (path: string) => mountedDemo?.navigate(path) };
-    chatMessages.replaceChildren(docElementWithText('div', 'chat-msg chat-msg-system', `${first.name} is ready. Try one of its sample prompts.`));
-    if (promptsList) first.samplePrompts.forEach((prompt) => { const button=document.createElement('button');button.type='button';button.textContent=prompt;button.className='dropdown-item';button.addEventListener('click',()=>{chatInput.value=prompt;chatInput.focus();promptsList.hidden=true;promptsSwitch?.setAttribute('aria-expanded','false');});promptsList.append(button); });
-    setActiveExposure(first);
+    populateDemoSwitcher(switchSelect);
+
+    const switchTo = (id: string) => {
+      const definition = demoApps.find((app) => app.id === id);
+      if (!definition) {
+        return;
+      }
+      activeAbort?.abort();
+      mountedDemo?.dispose();
+      workspaceHost.replaceChildren();
+      mountedDemo = definition.mount(workspaceHost, { doc: document, win: window });
+      activeDefinition = definition;
+      navigateApp = (path: string) => mountedDemo?.navigate(path);
+      switchSelect.value = id;
+      conversationHistory.length = 0;
+      chatMessages.replaceChildren(
+        docElementWithText(
+          'div',
+          'chat-msg chat-msg-system',
+          `${definition.name} is ready. Try one of its sample prompts.`,
+        ),
+      );
+      chatInput.value = '';
+      planChecklist.replaceChildren(
+        docElementWithText('li', 'plan-empty', 'Plans created via update_plan appear here.'),
+      );
+      planSummary.textContent = 'No active plan';
+      if (promptsList) {
+        renderSamplePrompts(promptsList, definition.samplePrompts, chatInput, promptsSwitch);
+      }
+      setActiveExposure(definition);
+      workspaceHost.scrollTop = 0;
+      window.scrollTo?.(0, 0);
+    };
+
+    switchSelect.addEventListener('change', () => switchTo(switchSelect.value));
+    resetSwitch?.addEventListener('click', () => {
+      if (activeDefinition?.id !== switchSelect.value) {
+        switchTo(switchSelect.value);
+      } else {
+        mountedDemo?.reset();
+      }
+    });
+    promptsSwitch?.addEventListener('click', () => {
+      if (promptsList) {
+        promptsList.hidden = !promptsList.hidden;
+        promptsSwitch.setAttribute('aria-expanded', String(!promptsList.hidden));
+      }
+    });
+    switchTo(demoApps[0]!.id);
+  } else {
+    const legacyDemoApp = mountDemoApp(workspaceHost);
+    navigateApp = (path: string) => legacyDemoApp.navigate(path);
   }
 
   const appendMessage = (
@@ -685,14 +747,17 @@ function bootPlayground(): void {
   const tracePanelPlaceholder = document.createComment('trace-panel');
   const traceBackdrop = document.createElement('div');
   traceBackdrop.className = 'trace-backdrop';
+  traceBackdrop.setAttribute('data-dom-harness-ignore', 'true');
   traceBackdrop.hidden = true;
   document.body.append(traceBackdrop);
   const expandTraceBtn = document.getElementById('expand-trace-btn') as HTMLButtonElement;
   const setTraceExpanded = (expanded: boolean) => {
     if (expanded && tracePanel.parentElement !== document.body) {
       tracePanel.parentElement?.insertBefore(tracePanelPlaceholder, tracePanel);
+      tracePanel.setAttribute('data-dom-harness-ignore', 'true');
       document.body.append(tracePanel);
     } else if (!expanded && tracePanelPlaceholder.parentElement) {
+      tracePanel.removeAttribute('data-dom-harness-ignore');
       tracePanelPlaceholder.parentElement.insertBefore(tracePanel, tracePanelPlaceholder);
       tracePanelPlaceholder.remove();
     }
