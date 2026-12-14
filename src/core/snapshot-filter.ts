@@ -14,12 +14,17 @@ export interface SnapshotFilterOptions {
   contextLines?: number;
 }
 
+const SHORT_STOP_WORDS = new Set([
+  'a', 'an', 'at', 'by', 'do', 'go', 'in', 'is', 'it', 'me', 'my', 'no', 'of', 'on', 'or', 'so', 'to', 'up', 'we',
+]);
+
 function parseTerms(query: string): string[] {
-  return query
+  const raw = query
     .toLowerCase()
     .split(/[\s,|]+/)
-    .filter((term) => term.length > 0)
-    .slice(0, MAX_QUERY_TERMS);
+    .filter((term) => term.length > 0);
+  const meaningful = raw.filter((term) => !SHORT_STOP_WORDS.has(term));
+  return (meaningful.length > 0 ? meaningful : raw).slice(0, MAX_QUERY_TERMS);
 }
 
 function indentOf(line: string): number {

@@ -20,18 +20,23 @@ import {
   compactSnapshotContent,
   computeAccessibleName,
   computeRole,
+  fullSnapshotContent,
 } from './compact-snapshot.js';
 import {
   describeEffect,
   isAlreadySelectedChoice,
+  isContentEditableElement,
   readElementLabel,
   readElementState,
+  resolveLabelControl,
 } from './element-state.js';
 import { NavigatorController } from './navigator-controller.js';
 
 const DEFAULT_IGNORE_ATTRIBUTE = 'data-dom-harness-ignore';
 const DEFAULT_SETTLE_QUIET_MS = 120;
 const DEFAULT_SETTLE_MAX_MS = 600;
+const ASYNC_COMBOBOX_SETTLE_QUIET_MS = 350;
+const ASYNC_COMBOBOX_SETTLE_MAX_MS = 800;
 const FNV1A_OFFSET_BASIS = 0x811c9dc5;
 const FNV1A_PRIME = 0x01000193;
 
@@ -89,7 +94,7 @@ function normalizeName(text: string): string {
   return text.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-function describeActedElement(element: HTMLElement): ActedElement {
+function describeActedElement(element: Element): ActedElement {
   const role = computeRole(element);
   const testId = element.getAttribute('data-testid') ?? undefined;
   return {
@@ -101,7 +106,7 @@ function describeActedElement(element: HTMLElement): ActedElement {
   };
 }
 
-function matchesLocator(element: HTMLElement, locator: ElementLocator): boolean {
+function matchesLocator(element: Element, locator: ElementLocator): boolean {
   if (locator.id && element.id) return element.id === locator.id;
   if (locator.testId && element.hasAttribute('data-testid')) {
     return element.getAttribute('data-testid') === locator.testId;
@@ -153,7 +158,7 @@ export interface PageControllerLike {
     index?: number;
   }): Promise<{ success: boolean; message: string }>;
   dispose(): void;
-  getElementByIndex?(index: number): HTMLElement | null | undefined;
+  getElementByIndex?(index: number): Element | null | undefined;
   addEventListener?(
     type: string,
     listener: EventListenerOrEventListenerObject,
@@ -238,10 +243,7 @@ function collectDisabledElements(
     if (ignoredSet.has(candidate)) {
       continue;
     }
-    if (
-      candidate instanceof HTMLElement &&
-      isElementDisabled(candidate).disabled
-    ) {
+    if (isElementDisabled(candidate).disabled) {
       whitelisted.add(candidate);
     }
   }
@@ -267,11 +269,11 @@ function isNodeIgnored(
 function resolveElementFromController(
   controller: PageControllerLike,
   index: number,
-): HTMLElement | null {
+): Element | null {
   if (typeof controller.getElementByIndex === 'function') {
     try {
       const resolved = controller.getElementByIndex(index);
-      return resolved instanceof HTMLElement ? resolved : null;
+      return resolved instanceof Element ? resolved : null;
     } catch {
       return null;
     }
@@ -282,7 +284,7 @@ function resolveElementFromController(
   if (selectorMap instanceof Map) {
     const node: unknown = selectorMap.get(index);
     const ref = (node as { ref?: unknown } | undefined)?.ref;
-    return ref instanceof HTMLElement ? ref : null;
+    return ref instanceof Element ? ref : null;
   }
 
   return null;
@@ -290,7 +292,7 @@ function resolveElementFromController(
 
 function annotateBooleanControlAttributes(
   content: string,
-  resolveElement: (index: number) => HTMLElement | null,
+  resolveElement: (index: number) => Element | null,
 ): string {
   if (!content) {
     return content;
@@ -352,6 +354,95 @@ function annotateBooleanControlAttributes(
     .join('\n');
 }
 
+function isDocumentBusy(doc: Document): boolean {
+  try {
+    return doc.querySelector('[aria-busy="true"]') !== null;
+  } catch {
+    return false;
+  }
+}
+
+function isAsyncAutocompleteControl(element: Element): boolean {
+  const role = element.getAttribute('role')?.trim().split(/\s+/)[0];
+  return (
+    role === 'combobox' ||
+    element.hasAttribute('aria-autocomplete') ||
+    element.hasAttribute('aria-controls')
+  );
+}
+
+function inputContentEditable(target: Element, value: string): void {
+  const htmlTarget = target as HTMLElement;
+  try {
+    htmlTarget.focus?.();
+  } catch {
+    // Ignore focus failures in synthetic DOM environments.
+  }
+  htmlTarget.textContent = value;
+
+  const win = target.ownerDocument?.defaultView ?? window;
+  const InputEventCtor = win.InputEvent ?? globalThis.InputEvent;
+  const EventCtor = win.Event ?? globalThis.Event;
+
+  if (typeof InputEventCtor === 'function') {
+    try {
+      target.dispatchEvent(
+        new InputEventCtor('input', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          data: value,
+          inputType: 'insertText',
+        }),
+      );
+    } catch {
+      target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+    }
+  } else {
+    target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+  }
+  target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
+}
+
+function applyDirectInput(target: Element, value: string): boolean {
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    try {
+      target.focus?.();
+    } catch {
+      // Ignore focus failures in synthetic DOM environments.
+    }
+    target.value = value;
+    const win = target.ownerDocument?.defaultView ?? window;
+    const EventCtor = win.Event ?? globalThis.Event;
+    target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+    target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
+    return true;
+  }
+  return false;
+}
+
+function applyDirectSelect(target: Element, optionText: string): boolean {
+  if (!(target instanceof HTMLSelectElement)) {
+    return false;
+  }
+  const needle = optionText.trim().toLowerCase();
+  const match = Array.from(target.options).find(
+    (opt) =>
+      opt.textContent?.trim().toLowerCase() === needle ||
+      opt.value.trim().toLowerCase() === needle,
+  );
+  if (!match) {
+    return false;
+  }
+  target.value = match.value;
+  match.selected = true;
+  const win = target.ownerDocument?.defaultView ?? window;
+  const EventCtor = win.Event ?? globalThis.Event;
+  target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+  target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
+  return true;
+}
+
 function waitForDomSettle(
   doc: Document | null,
   quietMs: number,
@@ -386,11 +477,22 @@ function waitForDomSettle(
       resolve();
     };
 
+    const onQuiet = () => {
+      if (settled) {
+        return;
+      }
+      if (isDocumentBusy(doc)) {
+        scheduleQuiet();
+        return;
+      }
+      finish();
+    };
+
     const scheduleQuiet = () => {
       if (quietTimer !== null) {
         clearTimeout(quietTimer);
       }
-      quietTimer = setTimeout(finish, quietMs);
+      quietTimer = setTimeout(onQuiet, quietMs);
     };
 
     const observer = new MutationObserver(() => {
@@ -408,14 +510,48 @@ function waitForDomSettle(
   });
 }
 
-function dispatchKeyEvents(target: HTMLElement, key: string): void {
+const DEFAULT_WAIT_MS = 500;
+const MAX_WAIT_MS = 3000;
+
+function parseKeyShortcut(raw: string): {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+} {
+  let ctrlKey = false;
+  let metaKey = false;
+  let shiftKey = false;
+  let altKey = false;
+  const parts = raw === '+' ? ['+'] : raw.split('+').map((p) => p.trim()).filter(Boolean);
+  let key = raw;
+  if (parts.length > 1) {
+    key = parts.pop()!;
+    for (const mod of parts) {
+      const lower = mod.toLowerCase();
+      if (lower === 'control' || lower === 'ctrl') ctrlKey = true;
+      else if (lower === 'meta' || lower === 'cmd' || lower === 'command') metaKey = true;
+      else if (lower === 'shift') shiftKey = true;
+      else if (lower === 'alt' || lower === 'option') altKey = true;
+    }
+  }
+  return { key, ctrlKey, metaKey, shiftKey, altKey };
+}
+
+function dispatchKeyEvents(target: Element, rawKey: string): void {
   const win = target.ownerDocument?.defaultView ?? window;
   const KeyboardEventCtor = win.KeyboardEvent ?? globalThis.KeyboardEvent;
+  const { key, ctrlKey, metaKey, shiftKey, altKey } = parseKeyShortcut(rawKey);
   const mapped = KEY_CODE_MAP[key];
   const init: KeyboardEventInit = {
     key,
-    code: mapped?.code ?? key,
+    code: mapped?.code ?? (key.length === 1 ? `Key${key.toUpperCase()}` : key),
     keyCode: mapped?.keyCode ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0),
+    ctrlKey,
+    metaKey,
+    shiftKey,
+    altKey,
     bubbles: true,
     cancelable: true,
     composed: true,
@@ -423,6 +559,36 @@ function dispatchKeyEvents(target: HTMLElement, key: string): void {
 
   target.dispatchEvent(new KeyboardEventCtor('keydown', init));
   target.dispatchEvent(new KeyboardEventCtor('keyup', init));
+}
+
+function dispatchHoverEvents(target: Element): void {
+  const win = target.ownerDocument?.defaultView ?? window;
+  const MouseEventCtor = win.MouseEvent ?? globalThis.MouseEvent;
+  const PointerEventCtor = win.PointerEvent ?? globalThis.PointerEvent;
+  const rect = target.getBoundingClientRect?.();
+  const coords = rect
+    ? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }
+    : {};
+  const init: MouseEventInit = { bubbles: true, cancelable: true, composed: true, ...coords };
+  if (typeof PointerEventCtor === 'function') {
+    target.dispatchEvent(new PointerEventCtor('pointerover', init));
+    target.dispatchEvent(new PointerEventCtor('pointerenter', { ...init, bubbles: false }));
+  }
+  target.dispatchEvent(new MouseEventCtor('mouseover', init));
+  target.dispatchEvent(new MouseEventCtor('mouseenter', { ...init, bubbles: false }));
+  target.dispatchEvent(new MouseEventCtor('mousemove', init));
+}
+
+function scrollElementIntoViewCenter(element: Element): void {
+  try {
+    element.scrollIntoView?.({ block: 'center', inline: 'center' });
+  } catch {
+    try {
+      element.scrollIntoView?.();
+    } catch {
+      // Ignore scrollIntoView errors in synthetic DOM environments.
+    }
+  }
 }
 
 /**
@@ -477,8 +643,11 @@ export class BrowserDomController {
 
   /**
    * Refreshes interactive lists and captures a fresh DOM snapshot.
+   * Pass `{ full: true }` to include all text/table rows inside multi-row containers.
    */
-  async inspectDom(): Promise<ToolResult<{ url: string; title: string }>> {
+  async inspectDom(options?: {
+    full?: boolean;
+  }): Promise<ToolResult<{ url: string; title: string }>> {
     const unavailable = await this.ensureReady();
     if (unavailable) {
       return unavailable;
@@ -486,7 +655,7 @@ export class BrowserDomController {
 
     const prevHash = this.lastSnapshot?.hash;
     try {
-      const snapshot = await this.captureSnapshot();
+      const snapshot = await this.captureSnapshot({ full: options?.full });
       return {
         ok: true,
         result: { url: snapshot.url, title: snapshot.title },
@@ -519,9 +688,12 @@ export class BrowserDomController {
         return this.executePressKey(input);
       case 'scroll':
         return this.executeScroll(input);
+      case 'wait':
+        return this.executeWait(input);
       case 'click':
       case 'input':
       case 'select':
+      case 'hover':
         return this.executeTargetedAction(input.op, input);
       default: {
         const snapshot = await this.captureSnapshotSafe();
@@ -737,7 +909,7 @@ export class BrowserDomController {
   }
 
   private async executeTargetedAction(
-    op: 'click' | 'input' | 'select',
+    op: 'click' | 'input' | 'select' | 'hover',
     input: DomActionInput,
   ): Promise<ToolResult<DomActionResult>> {
     const index = input.locator ? await this.findIndexByLocator(input.locator) : input.index;
@@ -767,8 +939,30 @@ export class BrowserDomController {
       };
     }
 
-    const element = await this.resolveOrIndexElement(index);
-    const actionability = checkActionability(element, op, index);
+    let element = await this.resolveOrIndexElement(index);
+    let targetIndex: number | null = index;
+
+    if ((op === 'input' || op === 'select') && element instanceof HTMLLabelElement) {
+      const associated = resolveLabelControl(element);
+      if (!associated) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          error: `Element [${index}] (${describeElement(element)}) is a <label>, not an editable field. Target the associated input, textarea, select, or contenteditable element instead.`,
+          snapshot: await this.captureSnapshotSafe(),
+        };
+      }
+      element = associated;
+      targetIndex = this.findIndexForElement(associated);
+    }
+
+    const displayIndex = targetIndex ?? index;
+    let actionability = checkActionability(element, op, displayIndex);
+    if (!actionability.actionable && actionability.errorCode === 'ELEMENT_OCCLUDED' && element) {
+      // Sticky headers/footers often cover elements near viewport edges; center once and re-check.
+      scrollElementIntoViewCenter(element);
+      actionability = checkActionability(element, op, displayIndex);
+    }
     if (!actionability.actionable) {
       return {
         ok: false,
@@ -787,7 +981,7 @@ export class BrowserDomController {
         result: {
           op,
           message: 'Skipped.',
-          effect: `[${index}] "${label}" is already in the recorded end state.`,
+          effect: `[${displayIndex}] "${label}" is already in the recorded end state.`,
           element: describeActedElement(target),
         },
         snapshot: await this.captureSnapshotSafe(),
@@ -802,7 +996,7 @@ export class BrowserDomController {
         result: {
           op,
           message: 'Not clicked.',
-          effect: `[${index}] "${label}" is already selected; clicking it does nothing.`,
+          effect: `[${displayIndex}] "${label}" is already selected; clicking it does nothing.`,
           element: describeActedElement(target),
         },
         snapshot,
@@ -816,15 +1010,50 @@ export class BrowserDomController {
     let actionResult: { success: boolean; message: string };
     try {
       const pageController = await this.loadPageController();
-      if (op === 'click') {
-        actionResult = await pageController.clickElement(index);
+      if (op === 'hover') {
+        dispatchHoverEvents(target);
+        actionResult = { success: true, message: `Hovered ${describeElement(target)}.` };
+      } else if (op === 'click') {
+        if (typeof SVGElement !== 'undefined' && target instanceof SVGElement) {
+          const win = target.ownerDocument?.defaultView ?? window;
+          const MouseEventCtor = win.MouseEvent ?? globalThis.MouseEvent;
+          target.dispatchEvent(new MouseEventCtor('click', { bubbles: true, cancelable: true, composed: true }));
+          actionResult = { success: true, message: `Clicked SVG element (${displayIndex}).` };
+        } else {
+          actionResult = await pageController.clickElement(displayIndex);
+        }
       } else if (op === 'input') {
-        actionResult = await pageController.inputText(index, input.value!);
+        if (isContentEditableElement(target)) {
+          inputContentEditable(target, input.value!);
+          actionResult = { success: true, message: `Input text into ${describeElement(target)}.` };
+        } else if (targetIndex !== null) {
+          actionResult = await pageController.inputText(targetIndex, input.value!);
+        } else if (applyDirectInput(target, input.value!)) {
+          actionResult = { success: true, message: `Input text into ${describeElement(target)}.` };
+        } else {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            error: `Element [${displayIndex}] (${describeElement(target)}) is not an editable field.`,
+            snapshot: await this.captureSnapshotSafe(),
+          };
+        }
       } else {
-        actionResult = await pageController.selectOption(
-          index,
-          input.value!,
-        );
+        if (targetIndex !== null) {
+          actionResult = await pageController.selectOption(
+            targetIndex,
+            input.value!,
+          );
+        } else if (applyDirectSelect(target, input.value!)) {
+          actionResult = { success: true, message: `Selected option "${input.value!}" on ${describeElement(target)}.` };
+        } else {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            error: `Element [${displayIndex}] (${describeElement(target)}) cannot select option "${input.value!}".`,
+            snapshot: await this.captureSnapshotSafe(),
+          };
+        }
       }
     } catch (error) {
       return {
@@ -835,14 +1064,27 @@ export class BrowserDomController {
       };
     }
 
-    const result = await this.finalizeAction(op, prevHash, actionResult, (pageChanged) =>
-      describeEffect({
-        index,
-        label,
-        before: stateBefore,
-        after: target.isConnected ? readElementState(target) : null,
-        pageChanged,
-      }),
+    const settleOverride =
+      op === 'input' && this.settleQuietMs > 0 && isAsyncAutocompleteControl(target)
+        ? {
+            quietMs: Math.max(this.settleQuietMs, ASYNC_COMBOBOX_SETTLE_QUIET_MS),
+            maxMs: Math.max(this.settleMaxMs, ASYNC_COMBOBOX_SETTLE_MAX_MS),
+          }
+        : undefined;
+
+    const result = await this.finalizeAction(
+      op,
+      prevHash,
+      actionResult,
+      (pageChanged) =>
+        describeEffect({
+          index: displayIndex,
+          label,
+          before: stateBefore,
+          after: target.isConnected ? readElementState(target) : null,
+          pageChanged,
+        }),
+      settleOverride,
     );
     if (result.ok) {
       result.result.element = { ...describeActedElement(target), state: target.isConnected ? readElementState(target) : {} };
@@ -850,7 +1092,30 @@ export class BrowserDomController {
     return result;
   }
 
-  private isInExpectedState(element: HTMLElement, expected: Record<string, string>): boolean {
+  private findIndexForElement(target: Element): number | null {
+    if (!this.pageController) {
+      return null;
+    }
+    const selectorMap = (this.pageController as { selectorMap?: unknown }).selectorMap;
+    if (selectorMap instanceof Map) {
+      for (const [idx, node] of selectorMap.entries()) {
+        if (typeof idx === 'number' && (node as { ref?: unknown } | undefined)?.ref === target) {
+          return idx;
+        }
+      }
+    }
+    if (this.lastSnapshot) {
+      for (const match of this.lastSnapshot.content.matchAll(INDEX_IN_SNAPSHOT)) {
+        const idx = Number(match[1]);
+        if (this.resolveSafeElement(idx) === target) {
+          return idx;
+        }
+      }
+    }
+    return null;
+  }
+
+  private isInExpectedState(element: Element, expected: Record<string, string>): boolean {
     const entries = Object.entries(expected);
     if (entries.length === 0) return false;
     const current = readElementState(element);
@@ -872,11 +1137,16 @@ export class BrowserDomController {
     input: DomActionInput,
   ): Promise<ToolResult<DomActionResult>> {
     const direction = input.direction ?? 'down';
-    if (direction !== 'up' && direction !== 'down') {
+    if (
+      direction !== 'up' &&
+      direction !== 'down' &&
+      direction !== 'left' &&
+      direction !== 'right'
+    ) {
       return {
         ok: false,
         errorCode: 'INVALID_ARGS',
-        error: 'dom_action "scroll" direction must be "up" or "down".',
+        error: 'dom_action "scroll" direction must be "up", "down", "left", or "right".',
         snapshot: await this.captureSnapshotSafe(),
       };
     }
@@ -895,6 +1165,7 @@ export class BrowserDomController {
       };
     }
 
+    let scrollTarget: Element | null = null;
     if (input.index !== undefined) {
       if (!Number.isInteger(input.index)) {
         return {
@@ -904,8 +1175,8 @@ export class BrowserDomController {
           snapshot: await this.captureSnapshotSafe(),
         };
       }
-      const element = await this.resolveOrIndexElement(input.index);
-      const actionability = checkActionability(element, 'scroll', input.index);
+      scrollTarget = await this.resolveOrIndexElement(input.index);
+      const actionability = checkActionability(scrollTarget, 'scroll', input.index);
       if (!actionability.actionable) {
         return {
           ok: false,
@@ -920,12 +1191,30 @@ export class BrowserDomController {
 
     let actionResult: { success: boolean; message: string };
     try {
-      const pageController = await this.loadPageController();
-      actionResult = await pageController.scroll({
-        down: direction === 'down',
-        numPages,
-        index: input.index,
-      });
+      if (direction === 'left' || direction === 'right') {
+        const sign = direction === 'right' ? 1 : -1;
+        const win = this.getDocument()?.defaultView ?? window;
+        if (scrollTarget) {
+          const step = Math.max(scrollTarget.clientWidth || 300, 200) * numPages;
+          scrollTarget.scrollLeft += sign * step;
+          scrollTarget.dispatchEvent(new Event('scroll', { bubbles: false }));
+          actionResult = {
+            success: true,
+            message: `Scrolled ${describeElement(scrollTarget)} ${direction}.`,
+          };
+        } else {
+          const step = Math.max(win.innerWidth || 600, 300) * numPages;
+          win.scrollBy?.(sign * step, 0);
+          actionResult = { success: true, message: `Scrolled page ${direction}.` };
+        }
+      } else {
+        const pageController = await this.loadPageController();
+        actionResult = await pageController.scroll({
+          down: direction === 'down',
+          numPages,
+          index: input.index,
+        });
+      }
     } catch (error) {
       return {
         ok: false,
@@ -936,6 +1225,29 @@ export class BrowserDomController {
     }
 
     return this.finalizeAction('scroll', prevHash, actionResult);
+  }
+
+  private async executeWait(
+    input: DomActionInput,
+  ): Promise<ToolResult<DomActionResult>> {
+    const rawMs = input.ms ?? DEFAULT_WAIT_MS;
+    if (typeof rawMs !== 'number' || !Number.isFinite(rawMs) || rawMs < 0) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_ARGS',
+        error: 'dom_action "wait" requires a non-negative number "ms".',
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+    const clampedMs = Math.min(rawMs, MAX_WAIT_MS);
+    const prevHash = await this.ensureBaselineHash();
+    if (clampedMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, clampedMs));
+    }
+    return this.finalizeAction('wait', prevHash, {
+      success: true,
+      message: `Waited ${clampedMs}ms for the page to settle.`,
+    });
   }
 
   private async executePressKey(
@@ -950,7 +1262,7 @@ export class BrowserDomController {
       };
     }
 
-    let target: HTMLElement | null = null;
+    let target: Element | null = null;
     if (input.index !== undefined) {
       if (!Number.isInteger(input.index)) {
         return {
@@ -978,7 +1290,7 @@ export class BrowserDomController {
       }
       target = resolved;
       try {
-        target?.focus?.();
+        (target as HTMLElement | null)?.focus?.();
       } catch {
         // Ignore focus failures in synthetic DOM environments.
       }
@@ -1019,11 +1331,12 @@ export class BrowserDomController {
     prevHash: string,
     outcome: { success: boolean; message: string },
     describeTargetEffect?: (pageChanged: boolean) => string,
+    settleOverride?: { quietMs: number; maxMs: number },
   ): Promise<ToolResult<DomActionResult>> {
     await waitForDomSettle(
       this.getDocument(),
-      this.settleQuietMs,
-      this.settleMaxMs,
+      settleOverride?.quietMs ?? this.settleQuietMs,
+      settleOverride?.maxMs ?? this.settleMaxMs,
     );
     let snapshot: DomSnapshot;
     try {
@@ -1073,7 +1386,7 @@ export class BrowserDomController {
     return doc.body ?? null;
   }
 
-  private async resolveOrIndexElement(index: number): Promise<HTMLElement | null> {
+  private async resolveOrIndexElement(index: number): Promise<Element | null> {
     let element = this.resolveSafeElement(index);
     if (!element && !this.lastSnapshot) {
       await this.captureSnapshotSafe();
@@ -1082,7 +1395,7 @@ export class BrowserDomController {
     return element;
   }
 
-  private resolveSafeElement(index: number): HTMLElement | null {
+  private resolveSafeElement(index: number): Element | null {
     if (!this.pageController) {
       return null;
     }
@@ -1138,14 +1451,16 @@ export class BrowserDomController {
     this.interactiveWhitelist.push(...disabled);
   }
 
-  private async captureSnapshot(): Promise<DomSnapshot> {
+  private async captureSnapshot(options?: { full?: boolean }): Promise<DomSnapshot> {
     const pageController = await this.loadPageController();
     this.refreshFilterLists();
     const state = await pageController.getBrowserState();
     const resolve = (idx: number) => this.resolveSafeElement(idx);
     const content =
       this.snapshotFormat === 'compact'
-        ? compactSnapshotContent(state.content, resolve)
+        ? options?.full
+          ? fullSnapshotContent(state.content, resolve)
+          : compactSnapshotContent(state.content, resolve)
         : annotateBooleanControlAttributes(state.content, resolve);
     const snapshot: DomSnapshot = {
       url: state.url,

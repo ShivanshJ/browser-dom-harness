@@ -38,11 +38,17 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
  * Kept terse on purpose: schemas are resent on every turn. Names and parameter names should
  * explain themselves, so descriptions only add what the model cannot infer.
  */
-const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
+export const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
   {
     name: 'get_current_page',
     description:
-      'Snapshot of the current page. Pass query (keywords/synonyms) to keep only matching lines.',
+      'Compact snapshot of interactive controls with sample previews for multi-row tables/lists. Pass query to keep matching lines, or use get_full_page when you need all table rows/cell text.',
+    parameters: obj({ query: { type: 'string' } }),
+  },
+  {
+    name: 'get_full_page',
+    description:
+      'Full DOM snapshot expanding all visible table/list rows and cell text (use when compact previews hide data you need). Pass query to filter full text.',
     parameters: obj({ query: { type: 'string' } }),
   },
   {
@@ -52,14 +58,21 @@ const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
   },
   {
     name: 'dom_action',
-    description: 'Act on the page. click/input/select need index.',
+    description: 'Act on the page. click/input/select/hover need index.',
     parameters: obj(
       {
-        op: { type: 'string', enum: ['click', 'input', 'select', 'scroll', 'press_key'] },
+        op: {
+          type: 'string',
+          enum: ['click', 'input', 'select', 'hover', 'scroll', 'press_key', 'wait'],
+        },
         index: { type: 'integer' },
-        value: { type: 'string', description: 'Text to type, option to select, or key to press.' },
-        direction: { type: 'string', enum: ['up', 'down'] },
+        value: {
+          type: 'string',
+          description: 'Text to type, option to select, or key/shortcut to press (e.g. "Enter", "Control+k", "Shift+Enter").',
+        },
+        direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
         pages: { type: 'number' },
+        ms: { type: 'number', description: 'Milliseconds to wait for op="wait" (max 3000).' },
       },
       ['op'],
     ),
@@ -106,6 +119,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** Pages at or below this line count are already tiny; filtering them risks dropping values and costs extra turns. */
 const MIN_LINES_TO_FILTER = 40;
+const INDEXED_ELEMENT_LINE = /^\s*\*?\[\d+\]/m;
 
 /** Trims the snapshot to lines matching the query; the full page stays when short or nothing matches. */
 function applyPageQuery(result: ToolResult, query: unknown): ToolResult {
@@ -128,12 +142,18 @@ function applyPageQuery(result: ToolResult, query: unknown): ToolResult {
     };
   }
   const outcome = filterSnapshotContent(result.snapshot.content, query);
+  const hasInteractive = outcome ? INDEXED_ELEMENT_LINE.test(outcome.content) : false;
   const filter = outcome
     ? {
         query,
         matchedLines: outcome.matched,
         keptLines: outcome.keptLines,
         totalLines: outcome.total,
+        ...(!hasInteractive
+          ? {
+              note: 'No interactive controls matched this query; omit query or call get_full_page to inspect all controls.',
+            }
+          : {}),
       }
     : { query, matchedLines: 0, totalLines, note: 'Nothing matched; the full page is shown.' };
   return {
@@ -161,6 +181,11 @@ export function createToolRegistry(options: ToolRegistryOptions): ToolRegistry {
     get_current_page: async (args, signal) =>
       applyPageQuery(
         await executeBrowserToolValidated(options.transport, 'get_current_page', args, signal),
+        args.query,
+      ),
+    get_full_page: async (args, signal) =>
+      applyPageQuery(
+        await executeBrowserToolValidated(options.transport, 'get_full_page', args, signal),
         args.query,
       ),
     navigate: (args, signal) =>

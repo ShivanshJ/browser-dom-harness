@@ -4,6 +4,7 @@ export type ToolErrorCode =
   | 'ELEMENT_DETACHED'
   | 'ELEMENT_NOT_FOUND'
   | 'ELEMENT_OCCLUDED'
+  | 'STALE_SNAPSHOT'
   | 'LOOP_DETECTED'
   | 'INVALID_ARGS'
   | 'UNKNOWN_TOOL'
@@ -64,7 +65,7 @@ export interface ActedElement extends ElementLocator {
   state: Record<string, string>;
 }
 
-export type DomActionOp = 'click' | 'input' | 'select' | 'scroll' | 'press_key';
+export type DomActionOp = 'click' | 'input' | 'select' | 'scroll' | 'press_key' | 'hover' | 'wait';
 
 export interface DomActionInput {
   op: DomActionOp;
@@ -74,8 +75,9 @@ export interface DomActionInput {
   /** Replay only: skip the action when the element already has all of these state values. */
   expectedState?: Record<string, string>;
   value?: string;
-  direction?: 'up' | 'down';
+  direction?: 'up' | 'down' | 'left' | 'right';
   pages?: number;
+  ms?: number;
 }
 
 export interface ToolCall {
@@ -117,7 +119,12 @@ export interface LlmClient {
   }): Promise<LlmResponse>;
 }
 
-export type BrowserToolName = 'navigate' | 'get_current_page' | 'dom_action' | 'highlight';
+export type BrowserToolName =
+  | 'navigate'
+  | 'get_current_page'
+  | 'get_full_page'
+  | 'dom_action'
+  | 'highlight';
 
 export interface ToolTransport {
   executeBrowserTool(

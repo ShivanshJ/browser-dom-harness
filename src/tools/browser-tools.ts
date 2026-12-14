@@ -9,14 +9,17 @@ const VALID_DOM_OPS: ReadonlySet<DomActionOp> = new Set([
   'click',
   'input',
   'select',
+  'hover',
   'scroll',
   'press_key',
+  'wait',
 ]);
 
 const TARGETED_DOM_OPS: ReadonlySet<DomActionOp> = new Set([
   'click',
   'input',
   'select',
+  'hover',
 ]);
 
 const VALUE_REQUIRED_DOM_OPS: ReadonlySet<DomActionOp> = new Set([
@@ -35,7 +38,7 @@ function invalidArgs(error: string): ToolResult {
 function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null {
   if (typeof args.op !== 'string' || !VALID_DOM_OPS.has(args.op as DomActionOp)) {
     return invalidArgs(
-      'dom_action requires "op" to be one of: click, input, select, scroll, press_key.',
+      'dom_action requires "op" to be one of: click, input, select, hover, scroll, press_key, wait.',
     );
   }
 
@@ -69,9 +72,13 @@ function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null
     if (
       args.direction !== undefined &&
       args.direction !== 'up' &&
-      args.direction !== 'down'
+      args.direction !== 'down' &&
+      args.direction !== 'left' &&
+      args.direction !== 'right'
     ) {
-      return invalidArgs('dom_action "scroll" "direction" must be "up" or "down".');
+      return invalidArgs(
+        'dom_action "scroll" "direction" must be "up", "down", "left", or "right".',
+      );
     }
     if (
       args.pages !== undefined &&
@@ -80,6 +87,12 @@ function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null
         args.pages <= 0)
     ) {
       return invalidArgs('dom_action "scroll" "pages" must be a positive number.');
+    }
+  }
+
+  if (op === 'wait' && args.ms !== undefined) {
+    if (typeof args.ms !== 'number' || !Number.isFinite(args.ms) || args.ms < 0) {
+      return invalidArgs('dom_action "wait" "ms" must be a non-negative number.');
     }
   }
 
@@ -92,8 +105,9 @@ function validateBrowserToolArgs(
 ): ToolResult | null {
   switch (name) {
     case 'get_current_page':
+    case 'get_full_page':
       if (args.query !== undefined && typeof args.query !== 'string') {
-        return invalidArgs('get_current_page "query" must be a string when provided.');
+        return invalidArgs(`${name} "query" must be a string when provided.`);
       }
       return null;
     case 'navigate':
