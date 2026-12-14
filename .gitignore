@@ -7,3 +7,4 @@ dist-demo/
 coverage/
 edge-cases/
 edge-cases-logs/
+.vite/
