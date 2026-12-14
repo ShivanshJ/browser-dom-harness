@@ -271,6 +271,7 @@ describe('BrowserDomHarness ReAct loop', () => {
       expect(call.parallelToolCalls).toBe(false);
       expect(call.tools.map((t) => t.name)).toEqual([
         'get_current_page',
+        'get_full_page',
         'navigate',
         'dom_action',
         'highlight',
