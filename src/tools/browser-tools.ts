@@ -99,6 +99,46 @@ function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null
   return null;
 }
 
+function validateQueryTableArgs(args: Record<string, unknown>): ToolResult | null {
+  if (
+    args.index !== undefined &&
+    (typeof args.index !== 'number' || !Number.isInteger(args.index))
+  ) {
+    return invalidArgs('query_table "index" must be an integer when provided.');
+  }
+
+  if (args.where !== undefined) {
+    if (!isPlainObject(args.where)) {
+      return invalidArgs('query_table "where" must be a plain object mapping column names to string values.');
+    }
+    for (const [key, value] of Object.entries(args.where)) {
+      if (typeof value !== 'string') {
+        return invalidArgs(`query_table "where.${key}" must be a string.`);
+      }
+    }
+  }
+
+  if (args.match !== undefined && args.match !== 'exact' && args.match !== 'contains') {
+    return invalidArgs('query_table "match" must be "exact" or "contains".');
+  }
+
+  if (
+    args.groupBy !== undefined &&
+    (typeof args.groupBy !== 'string' || !args.groupBy.trim())
+  ) {
+    return invalidArgs('query_table "groupBy" must be a non-empty string when provided.');
+  }
+
+  if (
+    args.limit !== undefined &&
+    (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 0)
+  ) {
+    return invalidArgs('query_table "limit" must be a non-negative integer when provided.');
+  }
+
+  return null;
+}
+
 function validateBrowserToolArgs(
   name: BrowserToolName,
   args: Record<string, unknown>,
@@ -110,6 +150,8 @@ function validateBrowserToolArgs(
         return invalidArgs(`${name} "query" must be a string when provided.`);
       }
       return null;
+    case 'query_table':
+      return validateQueryTableArgs(args);
     case 'navigate':
       if (typeof args.path !== 'string' || !args.path.trim()) {
         return invalidArgs('navigate requires a non-empty string "path" argument.');

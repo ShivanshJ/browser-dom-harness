@@ -2,6 +2,7 @@ import type { BrowserDomController } from '../browser/dom-controller.js';
 import type {
   BrowserToolName,
   DomActionInput,
+  QueryTableInput,
   ToolResult,
   ToolTransport,
 } from '../core/types.js';
@@ -34,6 +35,7 @@ async function dispatchBrowserTool(
   controller: BrowserDomController,
   name: BrowserToolName,
   args: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<ToolResult> {
   if (!isPlainObject(args)) {
     return {
@@ -49,6 +51,11 @@ async function dispatchBrowserTool(
         return await controller.inspectDom();
       case 'get_full_page':
         return await controller.inspectDom({ full: true });
+      case 'query_table':
+        return await controller.queryTable(
+          args as unknown as QueryTableInput,
+          signal,
+        );
       case 'navigate':
         return await controller.navigate(args.path as string);
       case 'dom_action':
@@ -94,7 +101,7 @@ export class LocalToolTransport implements ToolTransport {
       };
     }
 
-    return dispatchBrowserTool(this.controller, name, args);
+    return dispatchBrowserTool(this.controller, name, args, signal);
   }
 }
 

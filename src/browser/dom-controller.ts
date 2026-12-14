@@ -8,6 +8,8 @@ import type {
   ElementLocator,
   DomActionOp,
   DomSnapshot,
+  QueryTableInput,
+  QueryTableResult,
   ToolResult,
 } from '../core/types.js';
 import {
@@ -31,6 +33,7 @@ import {
   resolveLabelControl,
 } from './element-state.js';
 import { NavigatorController } from './navigator-controller.js';
+import { InvalidTableQueryError, queryTableInDocument } from './table-query.js';
 
 const DEFAULT_IGNORE_ATTRIBUTE = 'data-dom-harness-ignore';
 const DEFAULT_SETTLE_QUIET_MS = 120;
@@ -668,6 +671,67 @@ export class BrowserDomController {
         errorCode: 'ACTION_FAILED',
         error: `Failed to inspect DOM: ${toErrorMessage(error)}`,
         snapshot: this.lastSnapshot ?? undefined,
+      };
+    }
+  }
+
+  /**
+   * Queries, filters, counts, and optionally groups rows in a table or ARIA grid
+   * (automatically scanning virtualized/scrollable tables).
+   */
+  async queryTable(
+    input: QueryTableInput,
+    signal?: AbortSignal,
+  ): Promise<ToolResult<QueryTableResult>> {
+    if (this.disposed) {
+      return disposedFailure();
+    }
+
+    const doc = this.getDocument();
+    if (!doc) {
+      return {
+        ok: false,
+        errorCode: 'ACTION_FAILED',
+        error: 'No active document available for query_table.',
+      };
+    }
+
+    let targetElement: Element | null = null;
+    if (input.index !== undefined) {
+      const unavailable = await this.ensureReady();
+      if (unavailable) {
+        return unavailable;
+      }
+      targetElement = await this.resolveOrIndexElement(input.index);
+      if (!targetElement) {
+        return {
+          ok: false,
+          errorCode: 'ELEMENT_NOT_FOUND',
+          error: `Element [${input.index}] was not found in the current DOM snapshot.`,
+          snapshot: this.lastSnapshot ?? undefined,
+        };
+      }
+      if (!targetElement.isConnected) {
+        return {
+          ok: false,
+          errorCode: 'ELEMENT_DETACHED',
+          error: `Cannot query table on element [${input.index}] (${describeElement(targetElement)}): element is detached from the document.`,
+          snapshot: this.lastSnapshot ?? undefined,
+        };
+      }
+    }
+
+    try {
+      const result = await queryTableInDocument(doc, input, {
+        targetElement,
+        signal,
+      });
+      return { ok: true, result };
+    } catch (error) {
+      return {
+        ok: false,
+        errorCode: error instanceof InvalidTableQueryError ? 'INVALID_ARGS' : 'ACTION_FAILED',
+        error: `Failed to query table: ${toErrorMessage(error)}`,
       };
     }
   }

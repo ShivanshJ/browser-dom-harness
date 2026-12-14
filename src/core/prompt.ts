@@ -5,6 +5,7 @@ const BASE_INSTRUCTIONS = [
   '- Page snapshots list interactive controls as `[index] role "name" state` lines; links show their destination as `→/path`.',
   '- Indices change after page mutations: act on the latest snapshot only. Choose tools from their schemas and descriptions.',
   '- Every action reports whether it worked and what changed. On failure, read the error and adapt rather than repeating the call.',
+  '- Use only facts and counts supported by the snapshot or a UI total after filters. If the view shows only a subset of records and no filter or tool can answer across all records, report what is visible and explain the limit; never guess or claim the page is inaccessible.',
   '- Stop when the request is done or cannot be done, and reply briefly.',
 ].join('\n');
 
@@ -34,7 +35,7 @@ export function buildTurnContextMessage(state: {
 
   const lines: string[] = [];
   if (url) {
-    lines.push(`Current URL: ${url}`);
+    lines.push(`[Browser state: viewing ${url} inside this tab via DOM snapshots]`);
   }
 
   if (hasPlan) {

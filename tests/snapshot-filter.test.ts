@@ -137,4 +137,80 @@ describe('tool registry', () => {
     const res = await registry.execute({ id: '1', name: 'search_map', arguments: { query: 'x' } });
     expect(res.ok).toBe(false);
   });
+
+  it('falls back to the full snapshot on get_full_page when query drops all interactive controls, but still filters static pages', async () => {
+    const board44 = [
+      'PROJECTS / PRODUCT LAUNCH',
+      'Product launch · Q3',
+      'Drag cards, or focus one and use Space then arrows to move.',
+      '[0] button "Search"',
+      '[1] button "New task"',
+      '[2] section "Backlog"',
+      ...Array.from({ length: 38 }, (_, i) => `\tTask ${i + 1}`),
+    ].join('\n');
+    const registry44 = createToolRegistry({
+      transport: pageTransport(board44),
+      planManager: new PlanManager(),
+    });
+    const res44 = await registry44.execute({
+      id: '1',
+      name: 'get_full_page',
+      arguments: { query: 'projects' },
+    });
+    expect(res44.ok && res44.snapshot?.content).toBe(board44);
+    expect(res44.ok && res44.result).toMatchObject({ filter: { fallback: true } });
+
+    const staticDoc = [
+      'Release Notes',
+      ...Array.from({ length: 45 }, (_, i) => `Entry ${i + 1}`),
+      'Pricing Summary',
+      'Enterprise Tier',
+    ].join('\n');
+    const staticRegistry = createToolRegistry({
+      transport: pageTransport(staticDoc),
+      planManager: new PlanManager(),
+    });
+    const staticRes = await staticRegistry.execute({
+      id: '2',
+      name: 'get_full_page',
+      arguments: { query: 'pricing' },
+    });
+    expect(staticRes.ok && staticRes.snapshot?.content).toContain('Pricing Summary');
+    expect(staticRes.ok && staticRes.snapshot?.content).not.toContain('Entry 10');
+    const noMatchRes = await registry44.execute({
+      id: '3',
+      name: 'get_full_page',
+      arguments: { query: 'zzz-not-present' },
+    });
+    expect(noMatchRes.ok && noMatchRes.snapshot?.content).toBe(board44);
+    expect(noMatchRes.ok && noMatchRes.result).toMatchObject({
+      filter: { matchedLines: 0, note: 'Nothing matched; the full page is shown.' },
+    });
+  });
+
+  it('notes collapsed containers when compact get_current_page skips filtering', async () => {
+    const collapsed = [
+      'PROJECTS / PRODUCT LAUNCH',
+      '[0] section "Backlog"',
+      '\tBacklog',
+      '\t2',
+      '\t… (+36 more rows; call get_full_page to inspect all)',
+    ].join('\n');
+    const registry = createToolRegistry({
+      transport: pageTransport(collapsed),
+      planManager: new PlanManager(),
+    });
+    const res = await registry.execute({
+      id: '1',
+      name: 'get_current_page',
+      arguments: { query: 'projects' },
+    });
+    expect(res.ok && res.snapshot?.content).toBe(collapsed);
+    expect(res.ok && res.result).toMatchObject({
+      filter: {
+        skipped: true,
+        note: expect.stringContaining('call get_full_page without query'),
+      },
+    });
+  });
 });

@@ -12,7 +12,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function isSyntheticTurnContext(content: string): boolean {
-  return content.startsWith('Current URL:') || content.startsWith('Current Plan:');
+  return content.startsWith('[Browser state: viewing ') || content.startsWith('Current Plan:');
 }
 
 function extractActiveUserTurn(messages: readonly ChatMessage[]): {

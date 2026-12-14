@@ -272,6 +272,7 @@ describe('BrowserDomHarness ReAct loop', () => {
       expect(call.tools.map((t) => t.name)).toEqual([
         'get_current_page',
         'get_full_page',
+        'query_table',
         'navigate',
         'dom_action',
         'highlight',
@@ -460,6 +461,7 @@ describe('BrowserDomHarness ReAct loop', () => {
     expect(calls[1].messages.at(-1)?.content).toContain('[completed] 1: Open settings');
     expect(calls[1].messages.at(-1)?.content).toContain('[in_progress] 2: Enable dark mode');
     expect(calls[2].messages.at(-1)?.content).toContain('https://app.test/settings');
+    expect(calls[2].messages.at(-1)?.content).toContain('inside this tab via DOM snapshots');
   });
 
   it('returns INVALID_ARGS and UNKNOWN_TOOL to the loop without throwing or calling transport', async () => {

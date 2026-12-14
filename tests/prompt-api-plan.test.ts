@@ -12,6 +12,9 @@ describe('prompt builder', () => {
 
     expect(first).toBe(second);
     expect(first.toLowerCase()).toContain('browser tab');
+    expect(first).toContain('facts and counts supported by the snapshot or a UI total after filters');
+    expect(first).toContain('only a subset of records');
+    expect(first).toContain('never guess or claim the page is inaccessible');
     expect(first.length).toBeLessThan(1200);
     // Tool schemas are the single source of truth; the static prompt must not drift by naming individual tools.
     for (const schema of CORE_TOOL_SCHEMAS) {
@@ -52,7 +55,8 @@ describe('prompt builder', () => {
     expect(buildTurnContextMessage({ plan: [], currentUrl: '' })).toBeNull();
 
     const urlOnly = buildTurnContextMessage({ plan: [], currentUrl: 'https://app.test/settings' });
-    expect(urlOnly).toContain('https://app.test/settings');
+    expect(urlOnly).toBe('[Browser state: viewing https://app.test/settings inside this tab via DOM snapshots]');
+    expect(urlOnly).not.toContain('Current URL:');
 
     const withPlan = buildTurnContextMessage({
       currentUrl: 'https://app.test/dashboard',
@@ -63,7 +67,7 @@ describe('prompt builder', () => {
     });
 
     expect(withPlan).not.toBeNull();
-    expect(withPlan).toContain('https://app.test/dashboard');
+    expect(withPlan).toContain('[Browser state: viewing https://app.test/dashboard inside this tab via DOM snapshots]');
     expect(withPlan).toContain('[completed] 1: Open profile menu');
     expect(withPlan).toContain('[in_progress] 2: Enable dark mode');
     expect(withPlan).toContain('Locate switch');

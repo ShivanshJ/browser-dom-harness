@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compactSnapshotContent, describeCompactElement } from '../src/browser/compact-snapshot.js';
+import { compactSnapshotContent, describeCompactElement, fullSnapshotContent } from '../src/browser/compact-snapshot.js';
 
 function el(html: string): HTMLElement {
   document.body.innerHTML = html;
@@ -37,5 +37,28 @@ describe('compactSnapshotContent', () => {
     expect(compactSnapshotContent(raw, (i) => byIndex[i] ?? null)).toBe(
       'Heading\n\t[2] textbox "Name" empty\n*[3] button "Dark ON"\n[9]<a >Gone />',
     );
+  });
+
+  it('flags hidden height spacer rows in compact and full table snapshots', () => {
+    const table = el('<div><table><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Ada</td></tr><tr aria-hidden="true"><td style="height: 900px"></td></tr></tbody></table></div>');
+    const raw = '[1]<div><table />';
+    const resolver = (i: number) => (i === 1 ? table : null);
+    const annotation = '[virtualized table: 1 data rows currently rendered in DOM; off-screen rows are not in DOM; use query_table to filter/count all rows]';
+    expect(compactSnapshotContent(raw, resolver)).toContain(annotation);
+    expect(fullSnapshotContent(raw, resolver)).toContain(annotation);
+    expect(compactSnapshotContent(raw, resolver)).toContain('Name');
+    expect(compactSnapshotContent(raw, resolver)).toContain('Ada');
+  });
+
+  it('uses aria-rowcount to flag partially rendered rows and excludes the header from the count', () => {
+    const table = el('<table aria-rowcount="100"><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Ada</td></tr><tr><td>Grace</td></tr></tbody></table>');
+    const output = compactSnapshotContent('[1]<table />', (i) => (i === 1 ? table : null));
+    expect(output).toContain('[virtualized table: 2 of 100 data rows currently rendered in DOM; off-screen rows are not in DOM; use query_table to filter/count all rows]');
+  });
+
+  it('does not flag an ordinary static table', () => {
+    const table = el('<table><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Ada</td></tr><tr><td>Grace</td></tr></tbody></table>');
+    const output = fullSnapshotContent('[1]<table />', (i) => (i === 1 ? table : null));
+    expect(output).not.toContain('virtualized table');
   });
 });

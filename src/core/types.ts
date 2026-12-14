@@ -119,10 +119,30 @@ export interface LlmClient {
   }): Promise<LlmResponse>;
 }
 
+export interface QueryTableInput {
+  index?: number;
+  where?: Record<string, string>;
+  match?: 'exact' | 'contains';
+  groupBy?: string;
+  limit?: number;
+}
+
+export interface QueryTableResult {
+  columns: string[];
+  scannedRows: number;
+  matchedRows: number;
+  virtualized: boolean;
+  partial: boolean;
+  partialReason?: string;
+  groups?: Record<string, number>;
+  sample: Record<string, string>[];
+}
+
 export type BrowserToolName =
   | 'navigate'
   | 'get_current_page'
   | 'get_full_page'
+  | 'query_table'
   | 'dom_action'
   | 'highlight';
 

@@ -6,6 +6,7 @@ import type {
   ToolSchema,
   ToolTransport,
 } from '../core/types.js';
+import { COLLAPSED_PREVIEW_HINT } from '../browser/compact-snapshot.js';
 import { filterSnapshotContent } from '../core/snapshot-filter.js';
 import { executeApiAction } from './api-tool.js';
 import { executeBrowserToolValidated } from './browser-tools.js';
@@ -48,8 +49,23 @@ export const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
   {
     name: 'get_full_page',
     description:
-      'Full DOM snapshot expanding all visible table/list rows and cell text (use when compact previews hide data you need). Pass query to filter full text.',
+      'Full DOM snapshot expanding all visible table/list rows and cell text (use when compact previews hide data you need). Omit query to see everything; pass query only on very large pages.',
     parameters: obj({ query: { type: 'string' } }),
+  },
+  {
+    name: 'query_table',
+    description:
+      'Filter, count, and group rows in a table/grid (including virtualized tables). Pass where ({ Column: value }), match ("exact"|"contains"), groupBy, limit, or optional table index.',
+    parameters: obj({
+      index: { type: 'integer' },
+      where: {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+      },
+      match: { type: 'string', enum: ['exact', 'contains'] },
+      groupBy: { type: 'string' },
+      limit: { type: 'integer' },
+    }),
   },
   {
     name: 'navigate',
@@ -121,13 +137,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 const MIN_LINES_TO_FILTER = 40;
 const INDEXED_ELEMENT_LINE = /^\s*\*?\[\d+\]/m;
 
-/** Trims the snapshot to lines matching the query; the full page stays when short or nothing matches. */
-function applyPageQuery(result: ToolResult, query: unknown): ToolResult {
+/** Trims the snapshot to lines matching the query; keeps the full snapshot when short, empty, or when get_full_page drops all interactive controls. */
+function applyPageQuery(result: ToolResult, query: unknown, isFullPage = false): ToolResult {
   if (!result.ok || !result.snapshot || typeof query !== 'string' || !query.trim()) {
     return result;
   }
   const totalLines = result.snapshot.content.split('\n').length;
   if (totalLines <= MIN_LINES_TO_FILTER) {
+    const hasCollapsedPreview =
+      !isFullPage && result.snapshot.content.includes(COLLAPSED_PREVIEW_HINT);
     return {
       ...result,
       result: {
@@ -136,32 +154,51 @@ function applyPageQuery(result: ToolResult, query: unknown): ToolResult {
           query,
           skipped: true,
           totalLines,
-          note: 'Page is already short; full page returned.',
+          note: hasCollapsedPreview
+            ? 'Compact snapshot is short (some containers are collapsed); call get_full_page without query to see all rows.'
+            : 'Page is already short; full page returned.',
         },
       },
     };
   }
   const outcome = filterSnapshotContent(result.snapshot.content, query);
+  const pageHasInteractive = INDEXED_ELEMENT_LINE.test(result.snapshot.content);
   const hasInteractive = outcome ? INDEXED_ELEMENT_LINE.test(outcome.content) : false;
-  const filter = outcome
-    ? {
-        query,
-        matchedLines: outcome.matched,
-        keptLines: outcome.keptLines,
-        totalLines: outcome.total,
-        ...(!hasInteractive
-          ? {
-              note: 'No interactive controls matched this query; omit query or call get_full_page to inspect all controls.',
-            }
-          : {}),
-      }
-    : { query, matchedLines: 0, totalLines, note: 'Nothing matched; the full page is shown.' };
+  const droppedAllInteractiveOnFullPage =
+    outcome !== null && isFullPage && pageHasInteractive && !hasInteractive;
+
+  if (!outcome || droppedAllInteractiveOnFullPage) {
+    const filter = droppedAllInteractiveOnFullPage
+      ? {
+          query,
+          matchedLines: outcome.matched,
+          totalLines,
+          fallback: true,
+          note: 'Snapshot text query matched no interactive controls; full page returned.',
+        }
+      : { query, matchedLines: 0, totalLines, note: 'Nothing matched; the full page is shown.' };
+    return {
+      ...result,
+      result: { ...(isPlainObject(result.result) ? result.result : {}), filter },
+      snapshot: result.snapshot,
+    };
+  }
+
+  const filter = {
+    query,
+    matchedLines: outcome.matched,
+    keptLines: outcome.keptLines,
+    totalLines: outcome.total,
+    ...(!hasInteractive && pageHasInteractive
+      ? {
+          note: 'No interactive controls matched this snapshot text query; omit query or call get_full_page without query to inspect all controls.',
+        }
+      : {}),
+  };
   return {
     ...result,
     result: { ...(isPlainObject(result.result) ? result.result : {}), filter },
-    snapshot: outcome
-      ? { ...result.snapshot, content: outcome.content }
-      : result.snapshot,
+    snapshot: { ...result.snapshot, content: outcome.content },
   };
 }
 
@@ -182,12 +219,16 @@ export function createToolRegistry(options: ToolRegistryOptions): ToolRegistry {
       applyPageQuery(
         await executeBrowserToolValidated(options.transport, 'get_current_page', args, signal),
         args.query,
+        false,
       ),
     get_full_page: async (args, signal) =>
       applyPageQuery(
         await executeBrowserToolValidated(options.transport, 'get_full_page', args, signal),
         args.query,
+        true,
       ),
+    query_table: (args, signal) =>
+      executeBrowserToolValidated(options.transport, 'query_table', args, signal),
     navigate: (args, signal) =>
       executeBrowserToolValidated(options.transport, 'navigate', args, signal),
     dom_action: (args, signal) =>

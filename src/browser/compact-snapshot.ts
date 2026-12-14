@@ -17,6 +17,9 @@ import {
   readVisualSelectionState,
   resolveLabelControl,
 } from './element-state.js';
+import { inspectVirtualizedTableInfo } from './table-query.js';
+
+export const COLLAPSED_PREVIEW_HINT = 'call get_full_page to inspect all';
 
 /** page-controller prefixes elements that appeared since the last snapshot with `*`. */
 const ELEMENT_START = /^(\t*\*?)\[(\d+)\]</;
@@ -270,6 +273,19 @@ function extractTableRowSummaries(element: Element): string[] {
   return rows;
 }
 
+function getVirtualizedTableAnnotation(element: Element): string | null {
+  const table = element.tagName === 'TABLE' ? element : element.querySelector('table');
+  const grid = table ?? (computeRole(element) === 'grid' ? element : null);
+  if (!grid) return null;
+
+  const info = inspectVirtualizedTableInfo(grid, element);
+  if (!info.isVirtualized) return null;
+
+  const hasLargerDeclaredCount = info.declaredRowCount > info.renderedDataRowCount;
+  const total = hasLargerDeclaredCount ? ` of ${info.declaredRowCount}` : '';
+  return `[virtualized table: ${info.renderedDataRowCount}${total} data rows currently rendered in DOM; off-screen rows are not in DOM; use query_table to filter/count all rows]`;
+}
+
 const DATA_CONTAINER_TAGS = new Set([
   'DIV',
   'TABLE',
@@ -294,18 +310,20 @@ function formatContainerDataLines(
   }
   const tableRows = extractTableRowSummaries(element);
   const dataLines = tableRows.length > 0 ? tableRows : extractBlockInnerLines(blockLines);
-  if (dataLines.length < 2) return [];
-
   const childIndent = `${indent}\t`;
+  const annotation = getVirtualizedTableAnnotation(element);
+  const out: string[] = annotation ? [`${childIndent}${annotation}`] : [];
+  if (dataLines.length < 2) return out;
+
   if (full) {
-    return dataLines.map((line) => `${childIndent}${line}`);
+    return [...out, ...dataLines.map((line) => `${childIndent}${line}`)];
   }
   // In compact mode, show the shape (header + first sample row) so the agent knows what data exists.
   const previewCount = Math.min(2, dataLines.length);
-  const out = dataLines.slice(0, previewCount).map((line) => `${childIndent}${line}`);
+  out.push(...dataLines.slice(0, previewCount).map((line) => `${childIndent}${line}`));
   const hidden = dataLines.length - previewCount;
   if (hidden > 0) {
-    out.push(`${childIndent}… (+${hidden} more rows; call get_full_page to inspect all)`);
+    out.push(`${childIndent}… (+${hidden} more rows; ${COLLAPSED_PREVIEW_HINT})`);
   }
   return out;
 }

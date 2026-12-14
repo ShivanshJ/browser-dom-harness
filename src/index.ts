@@ -12,6 +12,8 @@ export type {
   LlmResponse,
   PlanStep,
   PlanStepStatus,
+  QueryTableInput,
+  QueryTableResult,
   RunResult,
   ToolCall,
   ToolErrorCode,
@@ -87,3 +89,4 @@ export {
   type CachedStep,
 } from './core/action-cache.js';
 export { compactSnapshotContent, describeCompactElement } from './browser/compact-snapshot.js';
+export { queryTableInDocument } from './browser/table-query.js';
