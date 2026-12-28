@@ -53,6 +53,8 @@ npm run build      # Build library (dist/) and demo bundle (dist-demo/)
 
 The interactive playground in `demo/` is a real chat against a live model: paste an API key and the provider (OpenAI, OpenRouter, Groq, Gemini, xAI) is detected from the key prefix, filling in the base URL and a default model. For any other OpenAI-compatible provider (or a keyless local server), enter its base URL and model. Anything you type is never overwritten by detection. The harness is given nothing about the sandbox page: no map, no scripted steps, and no API handlers. The model reads the page with `get_current_page` and works out the rest, so any prompt is fair game ("i wanna pay", "turn on dark mode", "invite maya@acme.dev as admin"). The trace panel shows each turn, tool call, token count and the exact prompt sent.
 
+The live playground is a development convenience and sends requests from the browser. Production apps can instead provide an `LlmClient` that calls their own authenticated backend, as shown below.
+
 ---
 
 ## In-Browser Usage
@@ -113,6 +115,34 @@ Make sure your chat container has `data-dom-harness-ignore="true"`:
 | `update_plan` | Replace/update the ordered `PlanStep[]` checklist (`pending`, `in_progress`, `completed`, `blocked`, `skipped`) |
 | `call_api` | Only present when `apiHandlers` are registered: invoke one directly without driving the UI |
 
+Apps can remove built-in tools with `disabledTools`, register app-defined tools with `customTools`, or expose server-backed actions with `apiHandlers`. These settings affect both the schemas sent to the model and the harness's local dispatch. Treat them as useful capability controls, not authorization by themselves: enforce user permissions inside each custom/API handler and at the browser execution boundary.
+
+```ts
+import type { CustomTool } from 'browser-dom-harness';
+
+const customTools: CustomTool[] = [{
+  schema: {
+    name: 'open_support_panel',
+    description: 'Open the app support panel.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  execute: async (_args, signal) => {
+    if (signal?.aborted) return { ok: false, errorCode: 'ACTION_FAILED', error: 'Cancelled.' };
+    window.dispatchEvent(new CustomEvent('app:open-support-panel'));
+    return { ok: true, result: { opened: true } };
+  },
+}];
+
+const harness = new BrowserDomHarness({
+  llm: appBackendLlmClient,
+  transport: new LocalToolTransport(controller),
+  disabledTools: ['navigate', 'highlight', 'update_plan'],
+  customTools,
+});
+```
+
+For remote browser execution, also pass an allowlist to `createBrowserToolReceiver`; the receiver rejects browser tools outside that list even if a client sends them directly. Keep the receiver allowlist aligned with `disabledTools` for browser tools.
+
 ---
 
 ## Disabled-Element Failure Guarantees
@@ -142,6 +172,27 @@ Multi-step tasks use `PlanManager` and `update_plan`:
 ## Server ↔ Browser Bridge (`RemoteToolBridge`)
 
 To keep LLM API keys and business logic on a backend server while executing DOM tools in the user's browser tab, swap `LocalToolTransport` for `RemoteToolBridge`:
+
+You can either use `OpenAiCompatibleClient` against your backend's compatible endpoint, or implement `LlmClient` directly when your proxy has a different request/response contract. The interface receives the complete conversation, enabled tool schemas, and abort signal each turn:
+
+```ts
+import type { LlmClient } from 'browser-dom-harness';
+
+const appBackendLlmClient: LlmClient = {
+  async complete({ messages, tools, parallelToolCalls, signal }) {
+    const response = await fetch('/api/agent/complete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' }, // session cookie / app auth is handled by the app
+      body: JSON.stringify({ messages, tools, parallelToolCalls }),
+      signal,
+    });
+    if (!response.ok) throw new Error(`Agent backend failed (${response.status}).`);
+    return response.json(); // { content, toolCalls, usage? }
+  },
+};
+```
+
+The backend should authenticate the app user and apply tenant model policy, quotas, and provider credentials. When tool execution is remote, validate the browser message channel and user/session binding too; a tool allowlist is not a substitute for authorization.
 
 **Server (runs `BrowserDomHarness`):**
 
@@ -181,7 +232,7 @@ const controller = new BrowserDomController({
 
 const handleToolRequest = createBrowserToolReceiver(controller, (res) => {
   ws.send(JSON.stringify({ type: 'browser_tool_response', payload: res }));
-});
+}, { allowedTools: ['get_current_page', 'dom_action', 'query_table'] });
 
 ws.onMessage((msg) => {
   if (msg.type === 'browser_tool_request') {

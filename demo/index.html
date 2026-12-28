@@ -10,6 +10,21 @@
     <div id="playground-layout" class="playground-layout">
       <section class="workspace-column">
         <div class="demo-switcher" data-dom-harness-ignore="true">
+          <form id="url-loader-form" class="url-loader-form">
+            <label for="url-loader-input" class="sr-only">Website URL</label>
+            <input
+              id="url-loader-input"
+              type="text"
+              inputmode="url"
+              placeholder="Paste website URL (e.g. example.com)"
+              aria-label="Website URL to test"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="url-loader-go" type="submit">Open</button>
+          </form>
+          <span id="url-loader-status" class="url-loader-status" hidden></span>
+          <span class="switcher-divider" aria-hidden="true"></span>
           <label for="demo-switcher-select">Demo app</label>
           <select id="demo-switcher-select" aria-label="Select demo application"></select>
           <button id="demo-switcher-reset" type="button">Reset</button>

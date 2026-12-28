@@ -26,7 +26,7 @@ import type {
   ToolTransport,
 } from './types.js';
 import { PlanManager } from '../tools/plan-tool.js';
-import { createToolRegistry, type ToolRegistry } from '../tools/registry.js';
+import { createToolRegistry, type CustomTool, type ToolRegistry } from '../tools/registry.js';
 
 const DEFAULT_MAX_TURNS = 8;
 
@@ -41,6 +41,10 @@ export interface HarnessConfig {
   llm: LlmClient;
   transport: ToolTransport;
   apiHandlers?: Record<string, ApiActionHandler>;
+  /** Remove built-in tools from both model schemas and local dispatch. */
+  disabledTools?: string[];
+  /** Register app-defined tools with schemas and host-side implementations. */
+  customTools?: CustomTool[];
   maxTurns?: number;
   parallelToolCalls?: boolean;
   customInstructions?: string;
@@ -110,7 +114,10 @@ function isIndexDependentCall(call: ToolCall): boolean {
   if (call.name !== 'dom_action' && call.name !== 'highlight') {
     return false;
   }
-  return typeof call.arguments?.index === 'number';
+  return (
+    typeof call.arguments?.index === 'number' ||
+    typeof call.arguments?.targetIndex === 'number'
+  );
 }
 
 function isDomMutatingTool(call: ToolCall): boolean {
@@ -209,6 +216,8 @@ export class BrowserDomHarness {
     const session: RunSession = {
       registry: createToolRegistry({
         apiHandlers: this.config.apiHandlers,
+        disabledTools: this.config.disabledTools,
+        customTools: this.config.customTools,
         transport: this.config.transport,
         planManager: this.planManager,
       }),

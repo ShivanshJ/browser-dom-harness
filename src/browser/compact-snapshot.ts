@@ -14,6 +14,7 @@ import {
   readAssociatedLabelText,
   readElementLabel,
   readLabelledByText,
+  readSemanticStatusState,
   readVisualSelectionState,
   resolveLabelControl,
 } from './element-state.js';
@@ -108,6 +109,8 @@ function collectStates(element: Element): string[] {
     ariaSelected ? 'selected' : null,
     ariaCurrent ? 'current' : null,
     visualState,
+    readSemanticStatusState(element),
+    element instanceof HTMLSelectElement && element.multiple ? 'multiple' : null,
     isElementDisabled(element).disabled ? 'disabled' : null,
     isElementReadOnly(element).readOnly ? 'readonly' : null,
     element.hasAttribute('required') || element.getAttribute('aria-required') === 'true'
@@ -122,6 +125,12 @@ function collectStates(element: Element): string[] {
 
 function readFieldValue(element: Element): string | null {
   if (element instanceof HTMLSelectElement) {
+    if (element.multiple) {
+      return Array.from(element.selectedOptions)
+        .map((opt) => (opt.textContent ?? opt.value).trim())
+        .filter(Boolean)
+        .join(', ');
+    }
     return element.selectedOptions[0]?.textContent?.trim() ?? element.value;
   }
   if (element instanceof HTMLInputElement) {
@@ -294,7 +303,6 @@ const DATA_CONTAINER_TAGS = new Set([
   'MAIN',
   'UL',
   'OL',
-  'ARTICLE',
   'ASIDE',
 ]);
 
@@ -347,10 +355,13 @@ function formatSnapshotContent(
       end++;
     }
     const element = resolveElement(Number(start[2]));
-    if (element instanceof HTMLLabelElement && resolveLabelControl(element)) {
-      // The labelled field below carries the label text as its name; the label line is noise.
-      i = end;
-      continue;
+    if (element instanceof HTMLLabelElement) {
+      const control = resolveLabelControl(element);
+      if (control && computeAccessibleName(control)) {
+        // The labelled field below carries the label text as its name; the label line is noise.
+        i = end;
+        continue;
+      }
     }
     if (element) {
       const prefix = start[1];

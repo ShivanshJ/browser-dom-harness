@@ -14,8 +14,17 @@ import type { PlanManager } from './plan-tool.js';
 
 export interface ToolRegistryOptions {
   apiHandlers?: Record<string, ApiActionHandler>;
+  /** Omit built-in tools by name. Unknown names are ignored. */
+  disabledTools?: string[];
+  /** App-defined tools exposed directly to the model. Names must not collide with built-ins. */
+  customTools?: CustomTool[];
   transport: ToolTransport;
   planManager: PlanManager;
+}
+
+export interface CustomTool {
+  schema: ToolSchema;
+  execute: ToolExecutor;
 }
 
 export interface ToolRegistry {
@@ -74,17 +83,21 @@ export const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
   },
   {
     name: 'dom_action',
-    description: 'Act on the page. click/input/select/hover need index.',
+    description: 'Act on the page. click/right_click/input/select/hover need index; drag_and_drop needs index and targetIndex.',
     parameters: obj(
       {
         op: {
           type: 'string',
-          enum: ['click', 'input', 'select', 'hover', 'scroll', 'press_key', 'wait'],
+          enum: ['click', 'right_click', 'drag_and_drop', 'input', 'select', 'hover', 'scroll', 'press_key', 'wait'],
         },
         index: { type: 'integer' },
+        targetIndex: {
+          type: 'integer',
+          description: 'Destination element index for op="drag_and_drop".',
+        },
         value: {
           type: 'string',
-          description: 'Text to type, option to select, or key/shortcut to press (e.g. "Enter", "Control+k", "Shift+Enter").',
+          description: 'Text to type, option to select (comma-separated for multi-select), or key/shortcut to press (e.g. "Enter", "Control+k", "Shift+Enter").',
         },
         direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
         pages: { type: 'number' },
@@ -209,9 +222,25 @@ function applyPageQuery(result: ToolResult, query: unknown, isFullPage = false):
 export function createToolRegistry(options: ToolRegistryOptions): ToolRegistry {
   const apiHandlers = options.apiHandlers ?? {};
   const apiActionNames = Object.keys(apiHandlers);
-  const schemas = [...CORE_TOOL_SCHEMAS];
-  if (apiActionNames.length > 0) {
+  const disabledTools = new Set(options.disabledTools ?? []);
+  const customTools = options.customTools ?? [];
+  const schemas = CORE_TOOL_SCHEMAS.filter((schema) => !disabledTools.has(schema.name));
+  if (apiActionNames.length > 0 && !disabledTools.has('call_api')) {
     schemas.push(buildApiToolSchema(apiActionNames));
+  }
+
+  const customNames = new Set<string>();
+  const reservedNames = new Set([
+    ...CORE_TOOL_SCHEMAS.map((schema) => schema.name),
+    ...(apiActionNames.length > 0 ? ['call_api'] : []),
+  ]);
+  for (const tool of customTools) {
+    const name = tool.schema.name;
+    if (customNames.has(name) || reservedNames.has(name)) {
+      throw new Error(`Custom tool name "${name}" is already registered.`);
+    }
+    customNames.add(name);
+    if (!disabledTools.has(name)) schemas.push(tool.schema);
   }
 
   const executors: Record<string, ToolExecutor> = {
@@ -237,7 +266,7 @@ export function createToolRegistry(options: ToolRegistryOptions): ToolRegistry {
       executeBrowserToolValidated(options.transport, 'highlight', args, signal),
     update_plan: (args) => options.planManager.setSteps(args.steps as PlanStep[]),
   };
-  if (apiActionNames.length > 0) {
+  if (apiActionNames.length > 0 && !disabledTools.has('call_api')) {
     executors.call_api = (args, signal) =>
       executeApiAction(
         apiHandlers,
@@ -245,6 +274,14 @@ export function createToolRegistry(options: ToolRegistryOptions): ToolRegistry {
         args.args as Record<string, unknown> | undefined,
         signal,
       );
+  }
+  for (const tool of customTools) {
+    if (!disabledTools.has(tool.schema.name)) {
+      executors[tool.schema.name] = tool.execute;
+    }
+  }
+  for (const name of disabledTools) {
+    delete executors[name];
   }
 
   return {

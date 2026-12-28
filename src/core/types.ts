@@ -65,11 +65,22 @@ export interface ActedElement extends ElementLocator {
   state: Record<string, string>;
 }
 
-export type DomActionOp = 'click' | 'input' | 'select' | 'scroll' | 'press_key' | 'hover' | 'wait';
+export type DomActionOp =
+  | 'click'
+  | 'right_click'
+  | 'drag_and_drop'
+  | 'input'
+  | 'select'
+  | 'scroll'
+  | 'press_key'
+  | 'hover'
+  | 'wait';
 
 export interface DomActionInput {
   op: DomActionOp;
   index?: number;
+  /** Destination element index for op="drag_and_drop". */
+  targetIndex?: number;
   /** Replay only: find the element by locator instead of index. */
   locator?: ElementLocator;
   /** Replay only: skip the action when the element already has all of these state values. */

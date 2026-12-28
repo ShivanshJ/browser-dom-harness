@@ -7,6 +7,8 @@ import type {
 
 const VALID_DOM_OPS: ReadonlySet<DomActionOp> = new Set([
   'click',
+  'right_click',
+  'drag_and_drop',
   'input',
   'select',
   'hover',
@@ -17,6 +19,8 @@ const VALID_DOM_OPS: ReadonlySet<DomActionOp> = new Set([
 
 const TARGETED_DOM_OPS: ReadonlySet<DomActionOp> = new Set([
   'click',
+  'right_click',
+  'drag_and_drop',
   'input',
   'select',
   'hover',
@@ -38,7 +42,7 @@ function invalidArgs(error: string): ToolResult {
 function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null {
   if (typeof args.op !== 'string' || !VALID_DOM_OPS.has(args.op as DomActionOp)) {
     return invalidArgs(
-      'dom_action requires "op" to be one of: click, input, select, hover, scroll, press_key, wait.',
+      'dom_action requires "op" to be one of: click, right_click, drag_and_drop, input, select, hover, scroll, press_key, wait.',
     );
   }
 
@@ -53,6 +57,17 @@ function validateDomActionArgs(args: Record<string, unknown>): ToolResult | null
     (typeof args.index !== 'number' || !Number.isInteger(args.index))
   ) {
     return invalidArgs(`dom_action "${op}" "index" must be an integer when provided.`);
+  }
+
+  if (op === 'drag_and_drop') {
+    if (typeof args.targetIndex !== 'number' || !Number.isInteger(args.targetIndex)) {
+      return invalidArgs('dom_action "drag_and_drop" requires an integer "targetIndex" argument.');
+    }
+  } else if (
+    args.targetIndex !== undefined &&
+    (typeof args.targetIndex !== 'number' || !Number.isInteger(args.targetIndex))
+  ) {
+    return invalidArgs(`dom_action "${op}" "targetIndex" must be an integer when provided.`);
   }
 
   if (VALUE_REQUIRED_DOM_OPS.has(op) && typeof args.value !== 'string') {

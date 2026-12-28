@@ -13,6 +13,11 @@ import { createInitialDemoState, type DemoWorkspaceState } from './workspace-sta
 import { hydrateIcons, setButtonIcon } from './icons.js';
 import { bindLlmConfigForm } from './llm-config.js';
 import { TraceView } from './trace-view.js';
+import {
+  mountLiveBrowser,
+  normalizeTargetUrl,
+  type LiveBrowserSession,
+} from './live-browser-viewer.js';
 import type { DemoAppDefinition, MountedDemoApp } from './apps/types.js';
 import opsAdmin from './apps/ops-admin.js';
 import travelBooking from './apps/travel-booking.js';
@@ -611,11 +616,20 @@ export function bootPlayground(): void {
 
   let mountedDemo: MountedDemoApp | null = null;
   let activeDefinition: DemoAppDefinition | null = null;
+  let externalSession: LiveBrowserSession | null = null;
   let navigateApp: (path: string) => void = () => {};
+  const urlLoaderForm = document.getElementById('url-loader-form') as HTMLFormElement | null;
+  const urlLoaderInput = document.getElementById('url-loader-input') as HTMLInputElement | null;
+  const urlLoaderStatus = document.getElementById('url-loader-status') as HTMLElement | null;
   const switchSelect = document.getElementById('demo-switcher-select') as HTMLSelectElement | null;
   const resetSwitch = document.getElementById('demo-switcher-reset') as HTMLButtonElement | null;
   const promptsSwitch = document.getElementById('demo-switcher-prompts') as HTMLButtonElement | null;
   const promptsList = document.getElementById('demo-switcher-prompt-list') as HTMLElement | null;
+
+  const EXTERNAL_URL_PROMPTS = [
+    'Inspect this page and summarize its main headings, links, and controls.',
+    'Find the primary search box or navigation menu on this page.',
+  ];
 
   const setActiveExposure = (definition: DemoAppDefinition | null) => {
     if (!definition || !mountedDemo) {
@@ -660,6 +674,94 @@ export function bootPlayground(): void {
   const traceLog = document.getElementById('event-trace-log') as HTMLElement;
   const clearTraceBtn = document.getElementById('clear-trace-btn') as HTMLButtonElement;
 
+  const setUrlStatus = (state: 'hidden' | 'loading' | 'ready', customText?: string) => {
+    if (!urlLoaderStatus) {
+      return;
+    }
+    if (state === 'hidden') {
+      urlLoaderStatus.hidden = true;
+      urlLoaderStatus.removeAttribute('data-state');
+      urlLoaderStatus.textContent = '';
+      return;
+    }
+    urlLoaderStatus.hidden = false;
+    urlLoaderStatus.setAttribute('data-state', state);
+    urlLoaderStatus.textContent = customText ?? (state === 'ready' ? 'Connected' : 'Loading…');
+  };
+
+  const resetChatForWorkspace = (systemMessage: string) => {
+    conversationHistory.length = 0;
+    chatMessages.replaceChildren(
+      docElementWithText('div', 'chat-msg chat-msg-system', systemMessage),
+    );
+    chatInput.value = '';
+    planChecklist.replaceChildren(
+      docElementWithText('li', 'plan-empty', 'Plans created via update_plan appear here.'),
+    );
+    planSummary.textContent = 'No active plan';
+  };
+
+  const openExternalUrl = (rawUrl: string) => {
+    const normalized = normalizeTargetUrl(rawUrl);
+    if (!normalized) {
+      const bubble = docElementWithText(
+        'div',
+        'chat-msg chat-msg-error',
+        'Please enter a valid http:// or https:// website URL.',
+      );
+      chatMessages.append(bubble);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+      urlLoaderInput?.focus();
+      return;
+    }
+
+    activeAbort?.abort();
+    mountedDemo?.dispose();
+    mountedDemo = null;
+    activeDefinition = null;
+    setActiveExposure(null);
+    if (switchSelect) {
+      switchSelect.selectedIndex = -1;
+    }
+    if (urlLoaderInput) {
+      urlLoaderInput.value = normalized;
+    }
+
+    if (externalSession) {
+      void externalSession.load(normalized);
+    } else {
+      externalSession = mountLiveBrowser(workspaceHost, normalized, {
+        onStatusChange: (status, info) => {
+          if (status === 'error') {
+            setUrlStatus('loading', 'Error');
+            if (info.error) {
+              const bubble = docElementWithText('div', 'chat-msg chat-msg-error', info.error);
+              chatMessages.append(bubble);
+              chatMessages.scrollTop = chatMessages.scrollHeight;
+            }
+            return;
+          }
+          setUrlStatus(status, status === 'ready' ? 'Live Chrome' : 'Loading…');
+          if (status === 'ready' && urlLoaderInput && document.activeElement !== urlLoaderInput) {
+            urlLoaderInput.value = info.url;
+          }
+        },
+      });
+    }
+
+    resetChatForWorkspace(
+      `Opening ${normalized} in live headless Chrome. You can click/type directly in the viewport or ask the agent to act on it.`,
+    );
+    if (promptsList) {
+      renderSamplePrompts(promptsList, EXTERNAL_URL_PROMPTS, chatInput, promptsSwitch);
+    }
+  };
+
+  urlLoaderForm?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    openExternalUrl(urlLoaderInput?.value ?? '');
+  });
+
   if (switchSelect) {
     populateDemoSwitcher(switchSelect);
 
@@ -669,25 +771,16 @@ export function bootPlayground(): void {
         return;
       }
       activeAbort?.abort();
+      externalSession?.dispose();
+      externalSession = null;
+      setUrlStatus('hidden');
       mountedDemo?.dispose();
       workspaceHost.replaceChildren();
       mountedDemo = definition.mount(workspaceHost, { doc: document, win: window });
       activeDefinition = definition;
       navigateApp = (path: string) => mountedDemo?.navigate(path);
       switchSelect.value = id;
-      conversationHistory.length = 0;
-      chatMessages.replaceChildren(
-        docElementWithText(
-          'div',
-          'chat-msg chat-msg-system',
-          `${definition.name} is ready. Try one of its sample prompts.`,
-        ),
-      );
-      chatInput.value = '';
-      planChecklist.replaceChildren(
-        docElementWithText('li', 'plan-empty', 'Plans created via update_plan appear here.'),
-      );
-      planSummary.textContent = 'No active plan';
+      resetChatForWorkspace(`${definition.name} is ready. Try one of its sample prompts.`);
       if (promptsList) {
         renderSamplePrompts(promptsList, definition.samplePrompts, chatInput, promptsSwitch);
       }
@@ -698,6 +791,12 @@ export function bootPlayground(): void {
 
     switchSelect.addEventListener('change', () => switchTo(switchSelect.value));
     resetSwitch?.addEventListener('click', () => {
+      if (externalSession) {
+        activeAbort?.abort();
+        void externalSession.reload();
+        resetChatForWorkspace(`Reloaded ${externalSession.getCurrentUrl()}.`);
+        return;
+      }
       if (activeDefinition?.id !== switchSelect.value) {
         switchTo(switchSelect.value);
       } else {
@@ -837,9 +936,10 @@ export function bootPlayground(): void {
     activeAbort = new AbortController();
     setRunning(true);
 
+    const activeTransport = externalSession?.transport ?? transport;
     const harness = new BrowserDomHarness({
       llm,
-      transport,
+      transport: activeTransport,
       maxTurns: 10,
       actionCache: { store: actionCacheStore },
     });
@@ -853,7 +953,7 @@ export function bootPlayground(): void {
 
     try {
       const result = await harness.run(trimmed, {
-        currentUrl: window.location.href,
+        currentUrl: externalSession?.getCurrentUrl() ?? window.location.href,
         history: conversationHistory,
         signal: activeAbort.signal,
       });

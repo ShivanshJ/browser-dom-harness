@@ -237,6 +237,69 @@ function collectIgnoredElements(
   };
 }
 
+const CUSTOM_INTERACTIVE_DESCENDANT_SELECTOR =
+  '[tabindex]:not([tabindex="-1"]), [draggable="true"]';
+
+const NATIVE_DISTINCT_TAGS = new Set([
+  'A',
+  'BUTTON',
+  'INPUT',
+  'SELECT',
+  'TEXTAREA',
+  'DETAILS',
+  'SUMMARY',
+  'LABEL',
+  'OPTION',
+]);
+
+function isScrollableContainer(element: Element, win: Window | null): boolean {
+  const scrollOverflowX = element.scrollWidth - element.clientWidth;
+  const scrollOverflowY = element.scrollHeight - element.clientHeight;
+  if (scrollOverflowX < 4 && scrollOverflowY < 4) {
+    return false;
+  }
+  const style = win?.getComputedStyle?.(element);
+  if (!style) {
+    return true;
+  }
+  const scrollableX =
+    scrollOverflowX >= 4 && (style.overflowX === 'auto' || style.overflowX === 'scroll');
+  const scrollableY =
+    scrollOverflowY >= 4 && (style.overflowY === 'auto' || style.overflowY === 'scroll');
+  return scrollableX || scrollableY;
+}
+
+/**
+ * Scrollable containers that wrap custom interactive descendants (e.g. tabindex="0" / draggable
+ * kanban cards) cause page-controller to highlight the container and suppress all non-native
+ * child indices. Blacklisting the scrollable wrapper lets the child cards stay individually indexed.
+ */
+function collectScrollableCardContainers(
+  doc: Document,
+  ignoredSet: ReadonlySet<Element>,
+): Element[] {
+  const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
+  const containers = new Set<Element>();
+  for (const candidate of queryAllSafe(doc, CUSTOM_INTERACTIVE_DESCENDANT_SELECTOR)) {
+    if (ignoredSet.has(candidate) || NATIVE_DISTINCT_TAGS.has(candidate.tagName)) {
+      continue;
+    }
+    let ancestor = candidate.parentElement;
+    while (ancestor && ancestor !== doc.body && ancestor !== doc.documentElement) {
+      if (
+        !ignoredSet.has(ancestor) &&
+        !containers.has(ancestor) &&
+        !ancestor.querySelector('table, [role="grid"]') &&
+        isScrollableContainer(ancestor, win)
+      ) {
+        containers.add(ancestor);
+      }
+      ancestor = ancestor.parentElement;
+    }
+  }
+  return Array.from(containers);
+}
+
 function collectDisabledElements(
   doc: Document,
   ignoredSet: ReadonlySet<Element>,
@@ -424,6 +487,52 @@ function applyDirectInput(target: Element, value: string): boolean {
   return false;
 }
 
+function applyMultiSelect(target: Element, optionText: string): { ok: true; selected: string[] } | { ok: false; missing: string } {
+  if (!(target instanceof HTMLSelectElement) || !target.multiple) {
+    return { ok: false, missing: optionText };
+  }
+  const requested = optionText
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (requested.length === 0) {
+    return { ok: false, missing: optionText };
+  }
+
+  const options = Array.from(target.options);
+  const matchedOptions = new Set<HTMLOptionElement>();
+  for (const raw of requested) {
+    const needle = raw.toLowerCase();
+    const match = options.find(
+      (opt) =>
+        opt.textContent?.trim().toLowerCase() === needle ||
+        opt.value.trim().toLowerCase() === needle,
+    );
+    if (!match) {
+      return { ok: false, missing: raw };
+    }
+    matchedOptions.add(match);
+  }
+
+  for (const opt of options) {
+    const isSelected = matchedOptions.has(opt);
+    opt.selected = isSelected;
+    if (isSelected) {
+      opt.setAttribute('selected', '');
+    } else {
+      opt.removeAttribute('selected');
+    }
+  }
+  const win = target.ownerDocument?.defaultView ?? window;
+  const EventCtor = win.Event ?? globalThis.Event;
+  target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+  target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
+  return {
+    ok: true,
+    selected: Array.from(target.selectedOptions).map((opt) => (opt.textContent ?? opt.value).trim()),
+  };
+}
+
 function applyDirectSelect(target: Element, optionText: string): boolean {
   if (!(target instanceof HTMLSelectElement)) {
     return false;
@@ -564,14 +673,18 @@ function dispatchKeyEvents(target: Element, rawKey: string): void {
   target.dispatchEvent(new KeyboardEventCtor('keyup', init));
 }
 
+function elementCenterCoords(target: Element): { clientX?: number; clientY?: number } {
+  const rect = target.getBoundingClientRect?.();
+  return rect
+    ? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }
+    : {};
+}
+
 function dispatchHoverEvents(target: Element): void {
   const win = target.ownerDocument?.defaultView ?? window;
   const MouseEventCtor = win.MouseEvent ?? globalThis.MouseEvent;
   const PointerEventCtor = win.PointerEvent ?? globalThis.PointerEvent;
-  const rect = target.getBoundingClientRect?.();
-  const coords = rect
-    ? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }
-    : {};
+  const coords = elementCenterCoords(target);
   const init: MouseEventInit = { bubbles: true, cancelable: true, composed: true, ...coords };
   if (typeof PointerEventCtor === 'function') {
     target.dispatchEvent(new PointerEventCtor('pointerover', init));
@@ -580,6 +693,105 @@ function dispatchHoverEvents(target: Element): void {
   target.dispatchEvent(new MouseEventCtor('mouseover', init));
   target.dispatchEvent(new MouseEventCtor('mouseenter', { ...init, bubbles: false }));
   target.dispatchEvent(new MouseEventCtor('mousemove', init));
+}
+
+function dispatchRightClickEvents(target: Element): void {
+  const win = target.ownerDocument?.defaultView ?? window;
+  const MouseEventCtor = win.MouseEvent ?? globalThis.MouseEvent;
+  const coords = elementCenterCoords(target);
+  const init: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    button: 2,
+    buttons: 2,
+    ...coords,
+  };
+  target.dispatchEvent(new MouseEventCtor('mousedown', init));
+  target.dispatchEvent(new MouseEventCtor('mouseup', { ...init, buttons: 0 }));
+  target.dispatchEvent(new MouseEventCtor('contextmenu', init));
+}
+
+function createDataTransferShim(): DataTransfer {
+  const store = new Map<string, string>();
+  const shim = {
+    dropEffect: 'move' as DataTransfer['dropEffect'],
+    effectAllowed: 'all' as DataTransfer['effectAllowed'],
+    files: [] as unknown as FileList,
+    items: [] as unknown as DataTransferItemList,
+    get types(): readonly string[] {
+      return Array.from(store.keys());
+    },
+    setData(format: string, data: string): void {
+      store.set(format, String(data));
+    },
+    getData(format: string): string {
+      return store.get(format) ?? '';
+    },
+    clearData(format?: string): void {
+      if (format === undefined) {
+        store.clear();
+      } else {
+        store.delete(format);
+      }
+    },
+    setDragImage(): void {
+      // No-op in synthetic dispatch.
+    },
+  };
+  return shim as unknown as DataTransfer;
+}
+
+function createDragEvent(
+  win: Window & typeof globalThis,
+  type: string,
+  target: Element,
+  dataTransfer: DataTransfer,
+): Event {
+  const coords = elementCenterCoords(target);
+  const DragEventCtor = (win as unknown as { DragEvent?: typeof DragEvent }).DragEvent;
+  if (typeof DragEventCtor === 'function') {
+    try {
+      const ev = new DragEventCtor(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        ...coords,
+      });
+      if (!ev.dataTransfer) {
+        Object.defineProperty(ev, 'dataTransfer', { value: dataTransfer, configurable: true });
+      }
+      return ev;
+    } catch {
+      // Fall through to MouseEvent/Event shim.
+    }
+  }
+  const EventCtor = win.MouseEvent ?? globalThis.MouseEvent ?? win.Event ?? globalThis.Event;
+  const ev = new EventCtor(type, {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    ...coords,
+  });
+  Object.defineProperty(ev, 'dataTransfer', { value: dataTransfer, configurable: true });
+  return ev;
+}
+
+function dispatchDragAndDropEvents(source: Element, destination: Element): void {
+  const win = source.ownerDocument?.defaultView ?? window;
+  let dataTransfer: DataTransfer;
+  try {
+    const DataTransferCtor = (win as unknown as { DataTransfer?: typeof DataTransfer }).DataTransfer;
+    dataTransfer = typeof DataTransferCtor === 'function' ? new DataTransferCtor() : createDataTransferShim();
+  } catch {
+    dataTransfer = createDataTransferShim();
+  }
+
+  source.dispatchEvent(createDragEvent(win, 'dragstart', source, dataTransfer));
+  destination.dispatchEvent(createDragEvent(win, 'dragenter', destination, dataTransfer));
+  destination.dispatchEvent(createDragEvent(win, 'dragover', destination, dataTransfer));
+  destination.dispatchEvent(createDragEvent(win, 'drop', destination, dataTransfer));
+  source.dispatchEvent(createDragEvent(win, 'dragend', source, dataTransfer));
 }
 
 function scrollElementIntoViewCenter(element: Element): void {
@@ -754,7 +966,10 @@ export class BrowserDomController {
         return this.executeScroll(input);
       case 'wait':
         return this.executeWait(input);
+      case 'drag_and_drop':
+        return this.executeDragAndDrop(input);
       case 'click':
+      case 'right_click':
       case 'input':
       case 'select':
       case 'hover':
@@ -973,7 +1188,7 @@ export class BrowserDomController {
   }
 
   private async executeTargetedAction(
-    op: 'click' | 'input' | 'select' | 'hover',
+    op: 'click' | 'right_click' | 'input' | 'select' | 'hover',
     input: DomActionInput,
   ): Promise<ToolResult<DomActionResult>> {
     const index = input.locator ? await this.findIndexByLocator(input.locator) : input.index;
@@ -1077,6 +1292,9 @@ export class BrowserDomController {
       if (op === 'hover') {
         dispatchHoverEvents(target);
         actionResult = { success: true, message: `Hovered ${describeElement(target)}.` };
+      } else if (op === 'right_click') {
+        dispatchRightClickEvents(target);
+        actionResult = { success: true, message: `Right-clicked ${describeElement(target)}.` };
       } else if (op === 'click') {
         if (typeof SVGElement !== 'undefined' && target instanceof SVGElement) {
           const win = target.ownerDocument?.defaultView ?? window;
@@ -1103,7 +1321,21 @@ export class BrowserDomController {
           };
         }
       } else {
-        if (targetIndex !== null) {
+        if (target instanceof HTMLSelectElement && target.multiple) {
+          const multi = applyMultiSelect(target, input.value!);
+          if (!multi.ok) {
+            return {
+              ok: false,
+              errorCode: 'INVALID_ARGS',
+              error: `Option "${multi.missing}" not found in multi-select [${displayIndex}] (${describeElement(target)}).`,
+              snapshot: await this.captureSnapshotSafe(),
+            };
+          }
+          actionResult = {
+            success: true,
+            message: `Selected [${multi.selected.join(', ')}] on ${describeElement(target)}.`,
+          };
+        } else if (targetIndex !== null) {
           actionResult = await pageController.selectOption(
             targetIndex,
             input.value!,
@@ -1195,6 +1427,66 @@ export class BrowserDomController {
       if (element && matchesLocator(element, locator)) return index;
     }
     return null;
+  }
+
+  private async executeDragAndDrop(
+    input: DomActionInput,
+  ): Promise<ToolResult<DomActionResult>> {
+    if (typeof input.index !== 'number' || !Number.isInteger(input.index)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_ARGS',
+        error: 'dom_action "drag_and_drop" requires an integer "index".',
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+    if (typeof input.targetIndex !== 'number' || !Number.isInteger(input.targetIndex)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_ARGS',
+        error: 'dom_action "drag_and_drop" requires an integer "targetIndex".',
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+
+    const source = await this.resolveOrIndexElement(input.index);
+    const sourceCheck = checkActionability(source, 'drag_and_drop', input.index);
+    if (!sourceCheck.actionable) {
+      return {
+        ok: false,
+        errorCode: sourceCheck.errorCode,
+        error: sourceCheck.error,
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+
+    const destination = await this.resolveOrIndexElement(input.targetIndex);
+    const destCheck = checkActionability(destination, 'drag_and_drop', input.targetIndex);
+    if (!destCheck.actionable) {
+      return {
+        ok: false,
+        errorCode: destCheck.errorCode,
+        error: destCheck.error,
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+
+    const prevHash = await this.ensureBaselineHash();
+    try {
+      dispatchDragAndDropEvents(source!, destination!);
+    } catch (error) {
+      return {
+        ok: false,
+        errorCode: 'ACTION_FAILED',
+        error: `dom_action "drag_and_drop" failed: ${toErrorMessage(error)}`,
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+
+    return this.finalizeAction('drag_and_drop', prevHash, {
+      success: true,
+      message: `Dragged [${input.index}] (${describeElement(source!)}) onto [${input.targetIndex}] (${describeElement(destination!)}).`,
+    });
   }
 
   private async executeScroll(
@@ -1507,9 +1799,10 @@ export class BrowserDomController {
 
     const ignoredSet = new Set(ignored);
     const disabled = collectDisabledElements(doc, ignoredSet);
+    const scrollableCardContainers = collectScrollableCardContainers(doc, ignoredSet);
 
     this.interactiveBlacklist.length = 0;
-    this.interactiveBlacklist.push(...ignored);
+    this.interactiveBlacklist.push(...ignored, ...scrollableCardContainers);
 
     this.interactiveWhitelist.length = 0;
     this.interactiveWhitelist.push(...disabled);

@@ -9,7 +9,14 @@ const FORM_CONTROL_TAGS = new Set([
   'OPTION',
 ]);
 const READONLY_SENSITIVE_OPS = new Set<DomActionOp>(['input', 'select']);
-const OCCLUSION_SENSITIVE_OPS = new Set<DomActionOp>(['click', 'input', 'select', 'hover']);
+const OCCLUSION_SENSITIVE_OPS = new Set<DomActionOp>([
+  'click',
+  'right_click',
+  'drag_and_drop',
+  'input',
+  'select',
+  'hover',
+]);
 const MAX_LABEL_LENGTH = 40;
 
 function getParentChainElement(element: Element): Element | null {

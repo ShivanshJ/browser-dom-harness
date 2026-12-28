@@ -42,6 +42,7 @@ export { PlanManager } from './tools/plan-tool.js';
 export { executeBrowserToolValidated } from './tools/browser-tools.js';
 export {
   createToolRegistry,
+  type CustomTool,
   type ToolRegistry,
   type ToolRegistryOptions,
 } from './tools/registry.js';

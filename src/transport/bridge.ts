@@ -220,9 +220,16 @@ export class RemoteToolBridge implements ToolTransport {
 export function createBrowserToolReceiver(
   controller: BrowserDomController,
   sendResponse: (res: BrowserToolResponse) => void,
+  options: { allowedTools?: BrowserToolName[] } = {},
 ): (req: BrowserToolRequest) => Promise<void> {
   return async (req: BrowserToolRequest): Promise<void> => {
-    const result = await dispatchBrowserTool(controller, req.name, req.args);
+    const result = options.allowedTools && !options.allowedTools.includes(req.name)
+      ? {
+          ok: false as const,
+          errorCode: 'UNKNOWN_TOOL' as const,
+          error: `Browser tool "${req.name}" is not enabled by this receiver.`,
+        }
+      : await dispatchBrowserTool(controller, req.name, req.args);
     sendResponse({
       requestId: req.requestId,
       result,

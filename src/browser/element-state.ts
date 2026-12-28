@@ -32,6 +32,8 @@ const NESTED_FORM_CONTROL_SELECTOR =
 
 const SELECTED_CLASSES = ['selected', 'is-selected', 'in-range'] as const;
 const ACTIVE_CLASSES = ['active', 'is-active', 'current', 'is-current'] as const;
+const OVERDUE_CLASS_SELECTOR = '.overdue, .is-overdue';
+const SIBLING_LABEL_TAGS = new Set(['SPAN', 'P', 'STRONG', 'EM', 'SMALL', 'DIV']);
 
 const MAX_LABEL_LENGTH = 80;
 
@@ -150,6 +152,17 @@ export function readVisualSelectionState(element: Element): 'selected' | 'active
   return null;
 }
 
+export function readSemanticStatusState(element: Element): string | null {
+  if (
+    element.classList.contains('overdue') ||
+    element.classList.contains('is-overdue') ||
+    element.querySelector(OVERDUE_CLASS_SELECTOR) !== null
+  ) {
+    return 'overdue';
+  }
+  return null;
+}
+
 export function readAssociatedLabelText(element: Element): string {
   const labels = (element as HTMLInputElement).labels;
   if (labels && labels.length > 0) {
@@ -181,14 +194,21 @@ export function readAssociatedLabelText(element: Element): string {
     }
   }
   if (isLabelableInteractiveControl(element)) {
-    const prev = element.previousElementSibling;
+    const parent = element.parentElement;
+    let prev = element.previousElementSibling;
+    if (!prev && parent) {
+      const siblings = Array.from(parent.children);
+      const idx = siblings.indexOf(element);
+      if (idx > 0) {
+        prev = siblings[idx - 1];
+      }
+    }
     if (isUnassociatedLabel(prev)) {
       const text = readVisibleText(prev);
       if (text) {
         return text;
       }
     }
-    const parent = element.parentElement;
     if (
       parent &&
       parent.firstElementChild !== element &&
@@ -204,18 +224,31 @@ export function readAssociatedLabelText(element: Element): string {
   return '';
 }
 
+function readAdjacentToggleLabel(element: Element): string {
+  if (!(element instanceof HTMLInputElement)) return '';
+  if (element.type !== 'checkbox' && element.type !== 'radio') return '';
+  const next = element.nextElementSibling;
+  if (!next || !SIBLING_LABEL_TAGS.has(next.tagName)) return '';
+  if (isLabelableInteractiveControl(next)) return '';
+  return readVisibleText(next);
+}
+
 /**
  * Best-effort accessible name shared by snapshots, target verification, and effect messages.
  */
 export function readElementLabel(element: Element): string {
+  const isToggleInput =
+    element instanceof HTMLInputElement &&
+    (element.type === 'checkbox' || element.type === 'radio');
   const candidates = [
     readLabelledByText(element),
     element.getAttribute('aria-label'),
     readAssociatedLabelText(element),
+    readAdjacentToggleLabel(element),
     readVisibleText(element),
     element.getAttribute('title'),
     element.getAttribute('placeholder'),
-    (element as HTMLInputElement).value,
+    isToggleInput ? '' : (element as HTMLInputElement).value,
     element.getAttribute('name'),
     element.id,
   ];
@@ -242,10 +275,14 @@ export function readElementState(element: Element): ElementState {
     } else {
       state.value = element.value;
     }
-  } else if (
-    element instanceof HTMLTextAreaElement ||
-    element instanceof HTMLSelectElement
-  ) {
+  } else if (element instanceof HTMLSelectElement) {
+    state.value = element.multiple
+      ? Array.from(element.selectedOptions)
+          .map((opt) => (opt.textContent ?? opt.value).trim())
+          .filter(Boolean)
+          .join(', ')
+      : element.value;
+  } else if (element instanceof HTMLTextAreaElement) {
     state.value = element.value;
   } else if (isContentEditableElement(element)) {
     state.value = (element.textContent ?? '').replace(/\s+/g, ' ').trim();
