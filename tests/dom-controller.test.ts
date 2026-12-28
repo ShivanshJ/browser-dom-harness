@@ -584,4 +584,49 @@ describe('BrowserDomController and NavigatorController', () => {
     const missingVal = await controller.domAction({ op: 'input', index: 0 });
     expect(missingVal).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
+
+  it('re-matches replaced DOM nodes after click instead of falsely reporting "is gone from the page"', async () => {
+    const nav = document.createElement('nav');
+    document.body.append(nav);
+
+    const elements = new Map<number, HTMLElement>();
+    let activeTab = 'Profile';
+
+    const renderNav = () => {
+      nav.replaceChildren();
+      ['Profile', 'Notifications'].forEach((name, idx) => {
+        const btn = document.createElement('button');
+        btn.textContent = name;
+        if (name === activeTab) btn.className = 'active';
+        btn.addEventListener('click', () => {
+          activeTab = name;
+          renderNav();
+        });
+        nav.append(btn);
+        elements.set(idx, btn);
+      });
+    };
+    renderNav();
+
+    const mockPc = createMockPageController(
+      elements,
+      () => `[0]<button>Profile />\n[1]<button>Notifications />`,
+    );
+    const controller = new BrowserDomController({
+      pageController: mockPc,
+      settleQuietMs: 10,
+      settleMaxMs: 50,
+    });
+    controllersToDispose.push(controller);
+
+    await controller.inspectDom();
+    const res = await controller.domAction({ op: 'click', index: 1 });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.result.effect).toContain('changed: active: ∅ → true');
+      expect(res.result.effect).not.toContain('gone from the page');
+      expect(res.result.element?.state).toMatchObject({ active: 'true' });
+    }
+  });
 });

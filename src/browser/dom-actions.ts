@@ -39,6 +39,7 @@ export interface DomActionContext {
   resolveOrIndexElement(index: number): Promise<Element | null>;
   findIndexForElement(target: Element): number | null;
   findIndexByLocator(locator: ElementLocator): Promise<number | null>;
+  findReconnectedElement(preferredIndex: number, locator: ElementLocator): Element | null;
   resolveActiveKeyTarget(): HTMLElement | null;
 }
 
@@ -260,6 +261,7 @@ async function executeTargetedAction(
 
   const prevHash = await ctx.ensureBaselineHash();
   const stateBefore = readElementState(target);
+  const locatorBefore = describeActedElement(target);
 
   const dispatched = await dispatchTargetedInteraction(ctx, op, target, targetIndex, displayIndex, input.value);
   if (!dispatched.ok) {
@@ -279,26 +281,33 @@ async function executeTargetedAction(
         }
       : undefined;
 
+  let resolvedAfter: Element | null = null;
   const result = await finalizeAction(
     ctx,
     op,
     prevHash,
     dispatched.outcome,
-    (pageChanged) =>
-      describeEffect({
+    (pageChanged) => {
+      // Frameworks frequently replace nodes on state updates (e.g. replaceChildren / React remount);
+      // re-match by locator in the fresh snapshot before reporting an element as "gone".
+      resolvedAfter = target.isConnected
+        ? target
+        : ctx.findReconnectedElement(displayIndex, locatorBefore);
+      return describeEffect({
         index: displayIndex,
         label,
         before: stateBefore,
-        after: target.isConnected ? readElementState(target) : null,
+        after: resolvedAfter ? readElementState(resolvedAfter) : null,
         pageChanged,
-      }),
+      });
+    },
     settleOverride,
   );
   if (result.ok) {
-    result.result.element = {
-      ...describeActedElement(target),
-      state: target.isConnected ? readElementState(target) : {},
-    };
+    const finalEl = resolvedAfter ?? (target.isConnected ? target : null);
+    result.result.element = finalEl
+      ? describeActedElement(finalEl)
+      : { ...locatorBefore, state: {} };
   }
   return result;
 }
@@ -711,7 +720,7 @@ function isInExpectedState(element: Element, expected: Record<string, string>): 
 
 function isDocumentBusy(doc: Document): boolean {
   try {
-    return doc.querySelector('[aria-busy="true"]') !== null;
+    return doc.querySelector('[aria-busy="true"], [role="progressbar"]') !== null;
   } catch {
     return false;
   }

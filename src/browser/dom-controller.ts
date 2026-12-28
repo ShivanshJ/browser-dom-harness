@@ -851,6 +851,8 @@ export class BrowserDomController {
       resolveOrIndexElement: (index) => this.resolveOrIndexElement(index),
       findIndexForElement: (target) => this.findIndexForElement(target),
       findIndexByLocator: (locator) => this.findIndexByLocator(locator),
+      findReconnectedElement: (preferredIndex, locator) =>
+        this.findReconnectedElement(preferredIndex, locator),
       resolveActiveKeyTarget: () => this.resolveActiveKeyTarget(),
     };
   }
@@ -885,6 +887,28 @@ export class BrowserDomController {
       const index = Number(match[1]);
       const element = this.resolveSafeElement(index);
       if (element && matchesLocator(element, locator)) return index;
+    }
+    return null;
+  }
+
+  private findReconnectedElement(
+    preferredIndex: number,
+    locator: ElementLocator,
+  ): Element | null {
+    const atSameIndex = this.resolveSafeElement(preferredIndex);
+    if (atSameIndex && atSameIndex.isConnected && matchesLocator(atSameIndex, locator)) {
+      return atSameIndex;
+    }
+    if (!this.lastSnapshot) {
+      return null;
+    }
+    for (const match of this.lastSnapshot.content.matchAll(INDEX_IN_SNAPSHOT)) {
+      const idx = Number(match[1]);
+      if (idx === preferredIndex) continue;
+      const candidate = this.resolveSafeElement(idx);
+      if (candidate && candidate.isConnected && matchesLocator(candidate, locator)) {
+        return candidate;
+      }
     }
     return null;
   }
