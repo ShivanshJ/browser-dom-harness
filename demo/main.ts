@@ -12,6 +12,7 @@ import {
 import { createInitialDemoState, type DemoWorkspaceState } from './workspace-state.js';
 import { hydrateIcons, setButtonIcon } from './icons.js';
 import { bindLlmConfigForm } from './llm-config.js';
+import { renderMarkdown } from './markdown.js';
 import { TraceView } from './trace-view.js';
 import {
   mountLiveBrowser,
@@ -819,7 +820,13 @@ export function bootPlayground(): void {
     kind: 'user' | 'assistant' | 'error',
     text: string,
   ) => {
-    const bubble = docElementWithText('div', `chat-msg chat-msg-${kind}`, text);
+    const bubble = document.createElement('div');
+    bubble.className = `chat-msg chat-msg-${kind}`;
+    if (kind === 'assistant') {
+      bubble.append(renderMarkdown(document, text));
+    } else {
+      bubble.textContent = text;
+    }
     chatMessages.append(bubble);
     chatMessages.scrollTop = chatMessages.scrollHeight;
   };

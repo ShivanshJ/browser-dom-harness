@@ -693,6 +693,74 @@ select:focus {
   color: var(--text);
   align-self: flex-start;
   max-width: 92%;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.chat-msg-assistant > :first-child {
+  margin-top: 0;
+}
+
+.chat-msg-assistant > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-msg-assistant p {
+  margin: 0 0 8px;
+}
+
+.chat-msg-assistant h3,
+.chat-msg-assistant h4 {
+  margin: 10px 0 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.chat-msg-assistant ul,
+.chat-msg-assistant ol {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+.chat-msg-assistant li {
+  margin: 2px 0;
+}
+
+.chat-msg-assistant li > ul,
+.chat-msg-assistant li > ol {
+  margin: 3px 0;
+}
+
+.chat-msg-assistant strong {
+  font-weight: 650;
+}
+
+.chat-msg-assistant code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  background: rgba(15, 23, 42, 0.08);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.chat-msg-assistant pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.08);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.chat-msg-assistant pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.chat-msg-assistant a {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .chat-msg-error {
