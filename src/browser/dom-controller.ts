@@ -3,10 +3,8 @@ import type {
   PageControllerConfig,
 } from '@page-agent/page-controller';
 import type {
-  ActedElement,
   DomActionInput,
   ElementLocator,
-  DomActionOp,
   DomSnapshot,
   FilterViewInput,
   FilterViewResult,
@@ -15,7 +13,6 @@ import type {
   ToolResult,
 } from '../core/types.js';
 import {
-  checkActionability,
   describeElement,
   isElementDisabled,
   isElementReadOnly,
@@ -27,13 +24,11 @@ import {
   fullSnapshotContent,
 } from './compact-snapshot.js';
 import {
-  describeEffect,
-  isAlreadySelectedChoice,
-  isContentEditableElement,
-  readElementLabel,
-  readElementState,
-  resolveLabelControl,
-} from './element-state.js';
+  executeDomAction,
+  waitForDomSettle,
+  type DomActionContext,
+  type DomActionResult,
+} from './dom-actions.js';
 import { NavigatorController } from './navigator-controller.js';
 import { InvalidTableQueryError, queryTableInDocument } from './table-query.js';
 import { filterViewInDocument, findElementsByText, resetFilteredView } from './view-filter.js';
@@ -41,8 +36,6 @@ import { filterViewInDocument, findElementsByText, resetFilteredView } from './v
 const DEFAULT_IGNORE_ATTRIBUTE = 'data-dom-harness-ignore';
 const DEFAULT_SETTLE_QUIET_MS = 120;
 const DEFAULT_SETTLE_MAX_MS = 600;
-const ASYNC_COMBOBOX_SETTLE_QUIET_MS = 350;
-const ASYNC_COMBOBOX_SETTLE_MAX_MS = 800;
 const FNV1A_OFFSET_BASIS = 0x811c9dc5;
 const FNV1A_PRIME = 0x01000193;
 
@@ -85,31 +78,10 @@ const READONLY_ATTRIBUTE_KEY_PATTERN = /(?:^|\s)(?:readonly|aria-readonly)=/;
 
 type ToolFailure = Extract<ToolResult, { ok: false }>;
 
-interface DomActionResult {
-  op: DomActionOp;
-  message: string;
-  /** What happened to the target element itself, so the model can verify progress. */
-  effect?: string;
-  /** Who was acted on and its state afterwards; the harness records this for action caching. */
-  element?: ActedElement;
-}
-
 const INDEX_IN_SNAPSHOT = /^\t*\*?\[(\d+)\]/gm;
 
 function normalizeName(text: string): string {
   return text.replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-function describeActedElement(element: Element): ActedElement {
-  const role = computeRole(element);
-  const testId = element.getAttribute('data-testid') ?? undefined;
-  return {
-    role,
-    name: computeAccessibleName(element, role),
-    ...(element.id ? { id: element.id } : {}),
-    ...(testId ? { testId } : {}),
-    state: readElementState(element),
-  };
 }
 
 function matchesLocator(element: Element, locator: ElementLocator): boolean {
@@ -129,22 +101,6 @@ const DISPOSED_ERROR = 'BrowserDomController has been disposed.';
 function disposedFailure(): ToolFailure {
   return { ok: false, errorCode: 'ACTION_FAILED', error: DISPOSED_ERROR };
 }
-
-const KEY_CODE_MAP: Record<string, { code: string; keyCode: number }> = {
-  Enter: { code: 'Enter', keyCode: 13 },
-  Escape: { code: 'Escape', keyCode: 27 },
-  Tab: { code: 'Tab', keyCode: 9 },
-  Backspace: { code: 'Backspace', keyCode: 8 },
-  Delete: { code: 'Delete', keyCode: 46 },
-  ' ': { code: 'Space', keyCode: 32 },
-  Space: { code: 'Space', keyCode: 32 },
-  ArrowUp: { code: 'ArrowUp', keyCode: 38 },
-  ArrowDown: { code: 'ArrowDown', keyCode: 40 },
-  ArrowLeft: { code: 'ArrowLeft', keyCode: 37 },
-  ArrowRight: { code: 'ArrowRight', keyCode: 39 },
-  Home: { code: 'Home', keyCode: 36 },
-  End: { code: 'End', keyCode: 35 },
-};
 
 export interface PageControllerLike {
   getBrowserState(): Promise<BrowserState>;
@@ -423,392 +379,6 @@ function annotateBooleanControlAttributes(
     .join('\n');
 }
 
-function isDocumentBusy(doc: Document): boolean {
-  try {
-    return doc.querySelector('[aria-busy="true"]') !== null;
-  } catch {
-    return false;
-  }
-}
-
-function isAsyncAutocompleteControl(element: Element): boolean {
-  const role = element.getAttribute('role')?.trim().split(/\s+/)[0];
-  return (
-    role === 'combobox' ||
-    element.hasAttribute('aria-autocomplete') ||
-    element.hasAttribute('aria-controls')
-  );
-}
-
-function inputContentEditable(target: Element, value: string): void {
-  const htmlTarget = target as HTMLElement;
-  try {
-    htmlTarget.focus?.();
-  } catch {
-    // Ignore focus failures in synthetic DOM environments.
-  }
-  htmlTarget.textContent = value;
-
-  const win = target.ownerDocument?.defaultView ?? window;
-  const InputEventCtor = win.InputEvent ?? globalThis.InputEvent;
-  const EventCtor = win.Event ?? globalThis.Event;
-
-  if (typeof InputEventCtor === 'function') {
-    try {
-      target.dispatchEvent(
-        new InputEventCtor('input', {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          data: value,
-          inputType: 'insertText',
-        }),
-      );
-    } catch {
-      target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
-    }
-  } else {
-    target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
-  }
-  target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
-}
-
-function applyDirectInput(target: Element, value: string): boolean {
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-    try {
-      target.focus?.();
-    } catch {
-      // Ignore focus failures in synthetic DOM environments.
-    }
-    target.value = value;
-    const win = target.ownerDocument?.defaultView ?? window;
-    const EventCtor = win.Event ?? globalThis.Event;
-    target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
-    target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
-    return true;
-  }
-  return false;
-}
-
-function applyMultiSelect(target: Element, optionText: string): { ok: true; selected: string[] } | { ok: false; missing: string } {
-  if (!(target instanceof HTMLSelectElement) || !target.multiple) {
-    return { ok: false, missing: optionText };
-  }
-  const requested = optionText
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (requested.length === 0) {
-    return { ok: false, missing: optionText };
-  }
-
-  const options = Array.from(target.options);
-  const matchedOptions = new Set<HTMLOptionElement>();
-  for (const raw of requested) {
-    const needle = raw.toLowerCase();
-    const match = options.find(
-      (opt) =>
-        opt.textContent?.trim().toLowerCase() === needle ||
-        opt.value.trim().toLowerCase() === needle,
-    );
-    if (!match) {
-      return { ok: false, missing: raw };
-    }
-    matchedOptions.add(match);
-  }
-
-  for (const opt of options) {
-    const isSelected = matchedOptions.has(opt);
-    opt.selected = isSelected;
-    if (isSelected) {
-      opt.setAttribute('selected', '');
-    } else {
-      opt.removeAttribute('selected');
-    }
-  }
-  const win = target.ownerDocument?.defaultView ?? window;
-  const EventCtor = win.Event ?? globalThis.Event;
-  target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
-  target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
-  return {
-    ok: true,
-    selected: Array.from(target.selectedOptions).map((opt) => (opt.textContent ?? opt.value).trim()),
-  };
-}
-
-function applyDirectSelect(target: Element, optionText: string): boolean {
-  if (!(target instanceof HTMLSelectElement)) {
-    return false;
-  }
-  const needle = optionText.trim().toLowerCase();
-  const match = Array.from(target.options).find(
-    (opt) =>
-      opt.textContent?.trim().toLowerCase() === needle ||
-      opt.value.trim().toLowerCase() === needle,
-  );
-  if (!match) {
-    return false;
-  }
-  target.value = match.value;
-  match.selected = true;
-  const win = target.ownerDocument?.defaultView ?? window;
-  const EventCtor = win.Event ?? globalThis.Event;
-  target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
-  target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
-  return true;
-}
-
-function waitForDomSettle(
-  doc: Document | null,
-  quietMs: number,
-  maxMs: number,
-): Promise<void> {
-  if (
-    quietMs <= 0 ||
-    maxMs <= 0 ||
-    !doc?.body ||
-    typeof MutationObserver === 'undefined'
-  ) {
-    return Promise.resolve();
-  }
-
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    let quietTimer: ReturnType<typeof setTimeout> | null = null;
-    let maxTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const finish = () => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      if (quietTimer !== null) {
-        clearTimeout(quietTimer);
-      }
-      if (maxTimer !== null) {
-        clearTimeout(maxTimer);
-      }
-      observer.disconnect();
-      resolve();
-    };
-
-    const onQuiet = () => {
-      if (settled) {
-        return;
-      }
-      if (isDocumentBusy(doc)) {
-        scheduleQuiet();
-        return;
-      }
-      finish();
-    };
-
-    const scheduleQuiet = () => {
-      if (quietTimer !== null) {
-        clearTimeout(quietTimer);
-      }
-      quietTimer = setTimeout(onQuiet, quietMs);
-    };
-
-    const observer = new MutationObserver(() => {
-      scheduleQuiet();
-    });
-
-    observer.observe(doc.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      characterData: true,
-    });
-    maxTimer = setTimeout(finish, maxMs);
-    scheduleQuiet();
-  });
-}
-
-const DEFAULT_WAIT_MS = 500;
-const MAX_WAIT_MS = 3000;
-
-function parseKeyShortcut(raw: string): {
-  key: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-} {
-  let ctrlKey = false;
-  let metaKey = false;
-  let shiftKey = false;
-  let altKey = false;
-  const parts = raw === '+' ? ['+'] : raw.split('+').map((p) => p.trim()).filter(Boolean);
-  let key = raw;
-  if (parts.length > 1) {
-    key = parts.pop()!;
-    for (const mod of parts) {
-      const lower = mod.toLowerCase();
-      if (lower === 'control' || lower === 'ctrl') ctrlKey = true;
-      else if (lower === 'meta' || lower === 'cmd' || lower === 'command') metaKey = true;
-      else if (lower === 'shift') shiftKey = true;
-      else if (lower === 'alt' || lower === 'option') altKey = true;
-    }
-  }
-  return { key, ctrlKey, metaKey, shiftKey, altKey };
-}
-
-function dispatchKeyEvents(target: Element, rawKey: string): void {
-  const win = target.ownerDocument?.defaultView ?? window;
-  const KeyboardEventCtor = win.KeyboardEvent ?? globalThis.KeyboardEvent;
-  const { key, ctrlKey, metaKey, shiftKey, altKey } = parseKeyShortcut(rawKey);
-  const mapped = KEY_CODE_MAP[key];
-  const init: KeyboardEventInit = {
-    key,
-    code: mapped?.code ?? (key.length === 1 ? `Key${key.toUpperCase()}` : key),
-    keyCode: mapped?.keyCode ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0),
-    ctrlKey,
-    metaKey,
-    shiftKey,
-    altKey,
-    bubbles: true,
-    cancelable: true,
-    composed: true,
-  };
-
-  target.dispatchEvent(new KeyboardEventCtor('keydown', init));
-  target.dispatchEvent(new KeyboardEventCtor('keyup', init));
-}
-
-function elementCenterCoords(target: Element): { clientX?: number; clientY?: number } {
-  const rect = target.getBoundingClientRect?.();
-  return rect
-    ? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }
-    : {};
-}
-
-function dispatchHoverEvents(target: Element): void {
-  const win = target.ownerDocument?.defaultView ?? window;
-  const MouseEventCtor = win.MouseEvent ?? globalThis.MouseEvent;
-  const PointerEventCtor = win.PointerEvent ?? globalThis.PointerEvent;
-  const coords = elementCenterCoords(target);
-  const init: MouseEventInit = { bubbles: true, cancelable: true, composed: true, ...coords };
-  if (typeof PointerEventCtor === 'function') {
-    target.dispatchEvent(new PointerEventCtor('pointerover', init));
-    target.dispatchEvent(new PointerEventCtor('pointerenter', { ...init, bubbles: false }));
-  }
-  target.dispatchEvent(new MouseEventCtor('mouseover', init));
-  target.dispatchEvent(new MouseEventCtor('mouseenter', { ...init, bubbles: false }));
-  target.dispatchEvent(new MouseEventCtor('mousemove', init));
-}
-
-function dispatchRightClickEvents(target: Element): void {
-  const win = target.ownerDocument?.defaultView ?? window;
-  const MouseEventCtor = win.MouseEvent ?? globalThis.MouseEvent;
-  const coords = elementCenterCoords(target);
-  const init: MouseEventInit = {
-    bubbles: true,
-    cancelable: true,
-    composed: true,
-    button: 2,
-    buttons: 2,
-    ...coords,
-  };
-  target.dispatchEvent(new MouseEventCtor('mousedown', init));
-  target.dispatchEvent(new MouseEventCtor('mouseup', { ...init, buttons: 0 }));
-  target.dispatchEvent(new MouseEventCtor('contextmenu', init));
-}
-
-function createDataTransferShim(): DataTransfer {
-  const store = new Map<string, string>();
-  const shim = {
-    dropEffect: 'move' as DataTransfer['dropEffect'],
-    effectAllowed: 'all' as DataTransfer['effectAllowed'],
-    files: [] as unknown as FileList,
-    items: [] as unknown as DataTransferItemList,
-    get types(): readonly string[] {
-      return Array.from(store.keys());
-    },
-    setData(format: string, data: string): void {
-      store.set(format, String(data));
-    },
-    getData(format: string): string {
-      return store.get(format) ?? '';
-    },
-    clearData(format?: string): void {
-      if (format === undefined) {
-        store.clear();
-      } else {
-        store.delete(format);
-      }
-    },
-    setDragImage(): void {
-      // No-op in synthetic dispatch.
-    },
-  };
-  return shim as unknown as DataTransfer;
-}
-
-function createDragEvent(
-  win: Window & typeof globalThis,
-  type: string,
-  target: Element,
-  dataTransfer: DataTransfer,
-): Event {
-  const coords = elementCenterCoords(target);
-  const DragEventCtor = (win as unknown as { DragEvent?: typeof DragEvent }).DragEvent;
-  if (typeof DragEventCtor === 'function') {
-    try {
-      const ev = new DragEventCtor(type, {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        ...coords,
-      });
-      if (!ev.dataTransfer) {
-        Object.defineProperty(ev, 'dataTransfer', { value: dataTransfer, configurable: true });
-      }
-      return ev;
-    } catch {
-      // Fall through to MouseEvent/Event shim.
-    }
-  }
-  const EventCtor = win.MouseEvent ?? globalThis.MouseEvent ?? win.Event ?? globalThis.Event;
-  const ev = new EventCtor(type, {
-    bubbles: true,
-    cancelable: true,
-    composed: true,
-    ...coords,
-  });
-  Object.defineProperty(ev, 'dataTransfer', { value: dataTransfer, configurable: true });
-  return ev;
-}
-
-function dispatchDragAndDropEvents(source: Element, destination: Element): void {
-  const win = source.ownerDocument?.defaultView ?? window;
-  let dataTransfer: DataTransfer;
-  try {
-    const DataTransferCtor = (win as unknown as { DataTransfer?: typeof DataTransfer }).DataTransfer;
-    dataTransfer = typeof DataTransferCtor === 'function' ? new DataTransferCtor() : createDataTransferShim();
-  } catch {
-    dataTransfer = createDataTransferShim();
-  }
-
-  source.dispatchEvent(createDragEvent(win, 'dragstart', source, dataTransfer));
-  destination.dispatchEvent(createDragEvent(win, 'dragenter', destination, dataTransfer));
-  destination.dispatchEvent(createDragEvent(win, 'dragover', destination, dataTransfer));
-  destination.dispatchEvent(createDragEvent(win, 'drop', destination, dataTransfer));
-  source.dispatchEvent(createDragEvent(win, 'dragend', source, dataTransfer));
-}
-
-function scrollElementIntoViewCenter(element: Element): void {
-  try {
-    element.scrollIntoView?.({ block: 'center', inline: 'center' });
-  } catch {
-    try {
-      element.scrollIntoView?.();
-    } catch {
-      // Ignore scrollIntoView errors in synthetic DOM environments.
-    }
-  }
-}
-
 /**
  * Wraps @page-agent/page-controller with strict actionability checks, self-exclusion, and settle/hash tracking.
  */
@@ -952,7 +522,7 @@ export class BrowserDomController {
   }
 
   /**
-   * Executes a validated DOM interaction (`click`, `input`, `select`, `scroll`, `press_key`).
+   * Executes a validated DOM interaction (`click`, `right_click`, `drag_and_drop`, `input`, `select`, `hover`, `scroll`, `press_key`, `wait`).
    */
   async domAction(
     input: DomActionInput,
@@ -961,32 +531,7 @@ export class BrowserDomController {
     if (unavailable) {
       return unavailable;
     }
-
-    switch (input.op) {
-      case 'press_key':
-        return this.executePressKey(input);
-      case 'scroll':
-        return this.executeScroll(input);
-      case 'wait':
-        return this.executeWait(input);
-      case 'drag_and_drop':
-        return this.executeDragAndDrop(input);
-      case 'click':
-      case 'right_click':
-      case 'input':
-      case 'select':
-      case 'hover':
-        return this.executeTargetedAction(input.op, input);
-      default: {
-        const snapshot = await this.captureSnapshotSafe();
-        return {
-          ok: false,
-          errorCode: 'INVALID_ARGS',
-          error: `Unsupported dom_action op "${String(input.op)}".`,
-          snapshot,
-        };
-      }
-    }
+    return executeDomAction(this.createActionContext(), input);
   }
 
   /**
@@ -1293,205 +838,21 @@ export class BrowserDomController {
     controller.dispose();
   }
 
-  private async executeTargetedAction(
-    op: 'click' | 'right_click' | 'input' | 'select' | 'hover',
-    input: DomActionInput,
-  ): Promise<ToolResult<DomActionResult>> {
-    const index = input.locator ? await this.findIndexByLocator(input.locator) : input.index;
-    if (input.locator && index === null) {
-      return {
-        ok: false,
-        errorCode: 'ELEMENT_NOT_FOUND',
-        error: `No element matches ${JSON.stringify(input.locator)} on this page.`,
-        snapshot: this.lastSnapshot ?? undefined,
-      };
-    }
-    if (typeof index !== 'number' || !Number.isInteger(index)) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: `dom_action "${op}" requires an integer "index".`,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    if ((op === 'input' || op === 'select') && typeof input.value !== 'string') {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: `dom_action "${op}" requires a string "value".`,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    let element = await this.resolveOrIndexElement(index);
-    let targetIndex: number | null = index;
-
-    if ((op === 'input' || op === 'select') && element instanceof HTMLLabelElement) {
-      const associated = resolveLabelControl(element);
-      if (!associated) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_ARGS',
-          error: `Element [${index}] (${describeElement(element)}) is a <label>, not an editable field. Target the associated input, textarea, select, or contenteditable element instead.`,
-          snapshot: await this.captureSnapshotSafe(),
-        };
-      }
-      element = associated;
-      targetIndex = this.findIndexForElement(associated);
-    }
-
-    const displayIndex = targetIndex ?? index;
-    let actionability = checkActionability(element, op, displayIndex);
-    if (!actionability.actionable && actionability.errorCode === 'ELEMENT_OCCLUDED' && element) {
-      // Sticky headers/footers often cover elements near viewport edges; center once and re-check.
-      scrollElementIntoViewCenter(element);
-      actionability = checkActionability(element, op, displayIndex);
-    }
-    if (!actionability.actionable) {
-      return {
-        ok: false,
-        errorCode: actionability.errorCode,
-        error: actionability.error,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    const target = element!;
-    const label = readElementLabel(target);
-
-    if (input.expectedState && this.isInExpectedState(target, input.expectedState)) {
-      return {
-        ok: true,
-        result: {
-          op,
-          message: 'Skipped.',
-          effect: `[${displayIndex}] "${label}" is already in the recorded end state.`,
-          element: describeActedElement(target),
-        },
-        snapshot: await this.captureSnapshotSafe(),
-        changed: false,
-      };
-    }
-
-    if (op === 'click' && isAlreadySelectedChoice(target)) {
-      const snapshot = await this.captureSnapshotSafe();
-      return {
-        ok: true,
-        result: {
-          op,
-          message: 'Not clicked.',
-          effect: `[${displayIndex}] "${label}" is already selected; clicking it does nothing.`,
-          element: describeActedElement(target),
-        },
-        snapshot,
-        changed: false,
-      };
-    }
-
-    const prevHash = await this.ensureBaselineHash();
-    const stateBefore = readElementState(target);
-
-    let actionResult: { success: boolean; message: string };
-    try {
-      const pageController = await this.loadPageController();
-      if (op === 'hover') {
-        dispatchHoverEvents(target);
-        actionResult = { success: true, message: `Hovered ${describeElement(target)}.` };
-      } else if (op === 'right_click') {
-        dispatchRightClickEvents(target);
-        actionResult = { success: true, message: `Right-clicked ${describeElement(target)}.` };
-      } else if (op === 'click') {
-        if (typeof SVGElement !== 'undefined' && target instanceof SVGElement) {
-          const win = target.ownerDocument?.defaultView ?? window;
-          const MouseEventCtor = win.MouseEvent ?? globalThis.MouseEvent;
-          target.dispatchEvent(new MouseEventCtor('click', { bubbles: true, cancelable: true, composed: true }));
-          actionResult = { success: true, message: `Clicked SVG element (${displayIndex}).` };
-        } else {
-          actionResult = await pageController.clickElement(displayIndex);
-        }
-      } else if (op === 'input') {
-        if (isContentEditableElement(target)) {
-          inputContentEditable(target, input.value!);
-          actionResult = { success: true, message: `Input text into ${describeElement(target)}.` };
-        } else if (targetIndex !== null) {
-          actionResult = await pageController.inputText(targetIndex, input.value!);
-        } else if (applyDirectInput(target, input.value!)) {
-          actionResult = { success: true, message: `Input text into ${describeElement(target)}.` };
-        } else {
-          return {
-            ok: false,
-            errorCode: 'INVALID_ARGS',
-            error: `Element [${displayIndex}] (${describeElement(target)}) is not an editable field.`,
-            snapshot: await this.captureSnapshotSafe(),
-          };
-        }
-      } else {
-        if (target instanceof HTMLSelectElement && target.multiple) {
-          const multi = applyMultiSelect(target, input.value!);
-          if (!multi.ok) {
-            return {
-              ok: false,
-              errorCode: 'INVALID_ARGS',
-              error: `Option "${multi.missing}" not found in multi-select [${displayIndex}] (${describeElement(target)}).`,
-              snapshot: await this.captureSnapshotSafe(),
-            };
-          }
-          actionResult = {
-            success: true,
-            message: `Selected [${multi.selected.join(', ')}] on ${describeElement(target)}.`,
-          };
-        } else if (targetIndex !== null) {
-          actionResult = await pageController.selectOption(
-            targetIndex,
-            input.value!,
-          );
-        } else if (applyDirectSelect(target, input.value!)) {
-          actionResult = { success: true, message: `Selected option "${input.value!}" on ${describeElement(target)}.` };
-        } else {
-          return {
-            ok: false,
-            errorCode: 'INVALID_ARGS',
-            error: `Element [${displayIndex}] (${describeElement(target)}) cannot select option "${input.value!}".`,
-            snapshot: await this.captureSnapshotSafe(),
-          };
-        }
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: `dom_action "${op}" failed: ${toErrorMessage(error)}`,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    const settleOverride =
-      op === 'input' && this.settleQuietMs > 0 && isAsyncAutocompleteControl(target)
-        ? {
-            quietMs: Math.max(this.settleQuietMs, ASYNC_COMBOBOX_SETTLE_QUIET_MS),
-            maxMs: Math.max(this.settleMaxMs, ASYNC_COMBOBOX_SETTLE_MAX_MS),
-          }
-        : undefined;
-
-    const result = await this.finalizeAction(
-      op,
-      prevHash,
-      actionResult,
-      (pageChanged) =>
-        describeEffect({
-          index: displayIndex,
-          label,
-          before: stateBefore,
-          after: target.isConnected ? readElementState(target) : null,
-          pageChanged,
-        }),
-      settleOverride,
-    );
-    if (result.ok) {
-      result.result.element = { ...describeActedElement(target), state: target.isConnected ? readElementState(target) : {} };
-    }
-    return result;
+  private createActionContext(): DomActionContext {
+    return {
+      settleQuietMs: this.settleQuietMs,
+      settleMaxMs: this.settleMaxMs,
+      getDocument: () => this.getDocument(),
+      getLastSnapshot: () => this.lastSnapshot,
+      loadPageController: () => this.loadPageController(),
+      ensureBaselineHash: () => this.ensureBaselineHash(),
+      captureSnapshot: () => this.captureSnapshot(),
+      captureSnapshotSafe: () => this.captureSnapshotSafe(),
+      resolveOrIndexElement: (index) => this.resolveOrIndexElement(index),
+      findIndexForElement: (target) => this.findIndexForElement(target),
+      findIndexByLocator: (locator) => this.findIndexByLocator(locator),
+      resolveActiveKeyTarget: () => this.resolveActiveKeyTarget(),
+    };
   }
 
   private findIndexForElement(target: Element): number | null {
@@ -1517,13 +878,6 @@ export class BrowserDomController {
     return null;
   }
 
-  private isInExpectedState(element: Element, expected: Record<string, string>): boolean {
-    const entries = Object.entries(expected);
-    if (entries.length === 0) return false;
-    const current = readElementState(element);
-    return entries.every(([key, value]) => current[key] === value);
-  }
-
   private async findIndexByLocator(locator: ElementLocator): Promise<number | null> {
     const snapshot = await this.captureSnapshotSafe();
     if (!snapshot) return null;
@@ -1533,303 +887,6 @@ export class BrowserDomController {
       if (element && matchesLocator(element, locator)) return index;
     }
     return null;
-  }
-
-  private async executeDragAndDrop(
-    input: DomActionInput,
-  ): Promise<ToolResult<DomActionResult>> {
-    if (typeof input.index !== 'number' || !Number.isInteger(input.index)) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: 'dom_action "drag_and_drop" requires an integer "index".',
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-    if (typeof input.targetIndex !== 'number' || !Number.isInteger(input.targetIndex)) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: 'dom_action "drag_and_drop" requires an integer "targetIndex".',
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    const source = await this.resolveOrIndexElement(input.index);
-    const sourceCheck = checkActionability(source, 'drag_and_drop', input.index);
-    if (!sourceCheck.actionable) {
-      return {
-        ok: false,
-        errorCode: sourceCheck.errorCode,
-        error: sourceCheck.error,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    const destination = await this.resolveOrIndexElement(input.targetIndex);
-    const destCheck = checkActionability(destination, 'drag_and_drop', input.targetIndex);
-    if (!destCheck.actionable) {
-      return {
-        ok: false,
-        errorCode: destCheck.errorCode,
-        error: destCheck.error,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    const prevHash = await this.ensureBaselineHash();
-    try {
-      dispatchDragAndDropEvents(source!, destination!);
-    } catch (error) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: `dom_action "drag_and_drop" failed: ${toErrorMessage(error)}`,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    return this.finalizeAction('drag_and_drop', prevHash, {
-      success: true,
-      message: `Dragged [${input.index}] (${describeElement(source!)}) onto [${input.targetIndex}] (${describeElement(destination!)}).`,
-    });
-  }
-
-  private async executeScroll(
-    input: DomActionInput,
-  ): Promise<ToolResult<DomActionResult>> {
-    const direction = input.direction ?? 'down';
-    if (
-      direction !== 'up' &&
-      direction !== 'down' &&
-      direction !== 'left' &&
-      direction !== 'right'
-    ) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: 'dom_action "scroll" direction must be "up", "down", "left", or "right".',
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    const numPages = input.pages ?? 1;
-    if (
-      typeof numPages !== 'number' ||
-      !Number.isFinite(numPages) ||
-      numPages <= 0
-    ) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: 'dom_action "scroll" pages must be a positive number.',
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    let scrollTarget: Element | null = null;
-    if (input.index !== undefined) {
-      if (!Number.isInteger(input.index)) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_ARGS',
-          error: 'dom_action "scroll" index must be an integer when provided.',
-          snapshot: await this.captureSnapshotSafe(),
-        };
-      }
-      scrollTarget = await this.resolveOrIndexElement(input.index);
-      const actionability = checkActionability(scrollTarget, 'scroll', input.index);
-      if (!actionability.actionable) {
-        return {
-          ok: false,
-          errorCode: actionability.errorCode,
-          error: actionability.error,
-          snapshot: await this.captureSnapshotSafe(),
-        };
-      }
-    }
-
-    const prevHash = await this.ensureBaselineHash();
-
-    let actionResult: { success: boolean; message: string };
-    try {
-      if (direction === 'left' || direction === 'right') {
-        const sign = direction === 'right' ? 1 : -1;
-        const win = this.getDocument()?.defaultView ?? window;
-        if (scrollTarget) {
-          const step = Math.max(scrollTarget.clientWidth || 300, 200) * numPages;
-          scrollTarget.scrollLeft += sign * step;
-          scrollTarget.dispatchEvent(new Event('scroll', { bubbles: false }));
-          actionResult = {
-            success: true,
-            message: `Scrolled ${describeElement(scrollTarget)} ${direction}.`,
-          };
-        } else {
-          const step = Math.max(win.innerWidth || 600, 300) * numPages;
-          win.scrollBy?.(sign * step, 0);
-          actionResult = { success: true, message: `Scrolled page ${direction}.` };
-        }
-      } else {
-        const pageController = await this.loadPageController();
-        actionResult = await pageController.scroll({
-          down: direction === 'down',
-          numPages,
-          index: input.index,
-        });
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: `dom_action "scroll" failed: ${toErrorMessage(error)}`,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    return this.finalizeAction('scroll', prevHash, actionResult);
-  }
-
-  private async executeWait(
-    input: DomActionInput,
-  ): Promise<ToolResult<DomActionResult>> {
-    const rawMs = input.ms ?? DEFAULT_WAIT_MS;
-    if (typeof rawMs !== 'number' || !Number.isFinite(rawMs) || rawMs < 0) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: 'dom_action "wait" requires a non-negative number "ms".',
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-    const clampedMs = Math.min(rawMs, MAX_WAIT_MS);
-    const prevHash = await this.ensureBaselineHash();
-    if (clampedMs > 0) {
-      await new Promise<void>((resolve) => setTimeout(resolve, clampedMs));
-    }
-    return this.finalizeAction('wait', prevHash, {
-      success: true,
-      message: `Waited ${clampedMs}ms for the page to settle.`,
-    });
-  }
-
-  private async executePressKey(
-    input: DomActionInput,
-  ): Promise<ToolResult<DomActionResult>> {
-    if (typeof input.value !== 'string' || !input.value.trim()) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: 'dom_action "press_key" requires a non-empty string "value".',
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    let target: Element | null = null;
-    if (input.index !== undefined) {
-      if (!Number.isInteger(input.index)) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_ARGS',
-          error:
-            'dom_action "press_key" index must be an integer when provided.',
-          snapshot: await this.captureSnapshotSafe(),
-        };
-      }
-
-      const resolved = await this.resolveOrIndexElement(input.index);
-      const actionability = checkActionability(
-        resolved,
-        'press_key',
-        input.index,
-      );
-      if (!actionability.actionable) {
-        return {
-          ok: false,
-          errorCode: actionability.errorCode,
-          error: actionability.error,
-          snapshot: await this.captureSnapshotSafe(),
-        };
-      }
-      target = resolved;
-      try {
-        (target as HTMLElement | null)?.focus?.();
-      } catch {
-        // Ignore focus failures in synthetic DOM environments.
-      }
-    } else {
-      target = this.resolveActiveKeyTarget();
-    }
-
-    if (!target) {
-      return {
-        ok: false,
-        errorCode: 'ELEMENT_NOT_FOUND',
-        error: 'No active document target available for press_key.',
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    const prevHash = await this.ensureBaselineHash();
-
-    try {
-      dispatchKeyEvents(target, input.value);
-    } catch (error) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: `dom_action "press_key" failed: ${toErrorMessage(error)}`,
-        snapshot: await this.captureSnapshotSafe(),
-      };
-    }
-
-    return this.finalizeAction('press_key', prevHash, {
-      success: true,
-      message: `Pressed key "${input.value}" on ${describeElement(target)}.`,
-    });
-  }
-
-  private async finalizeAction(
-    op: DomActionOp,
-    prevHash: string,
-    outcome: { success: boolean; message: string },
-    describeTargetEffect?: (pageChanged: boolean) => string,
-    settleOverride?: { quietMs: number; maxMs: number },
-  ): Promise<ToolResult<DomActionResult>> {
-    await waitForDomSettle(
-      this.getDocument(),
-      settleOverride?.quietMs ?? this.settleQuietMs,
-      settleOverride?.maxMs ?? this.settleMaxMs,
-    );
-    let snapshot: DomSnapshot;
-    try {
-      snapshot = await this.captureSnapshot();
-    } catch (error) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: `Failed to capture snapshot after "${op}": ${toErrorMessage(error)}`,
-        snapshot: this.lastSnapshot ?? undefined,
-      };
-    }
-    const changed = snapshot.hash !== prevHash;
-
-    if (!outcome.success) {
-      return {
-        ok: false,
-        errorCode: 'ACTION_FAILED',
-        error: outcome.message,
-        snapshot,
-        changed,
-      };
-    }
-
-    const effect = describeTargetEffect?.(changed);
-    return {
-      ok: true,
-      result: effect ? { op, message: outcome.message, effect } : { op, message: outcome.message },
-      snapshot,
-      changed,
-    };
   }
 
   private resolveActiveKeyTarget(): HTMLElement | null {
