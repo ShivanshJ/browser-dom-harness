@@ -154,6 +154,35 @@ function validateQueryTableArgs(args: Record<string, unknown>): ToolResult | nul
   return null;
 }
 
+function validateFilterViewArgs(args: Record<string, unknown>): ToolResult | null {
+  if (args.reset !== undefined && typeof args.reset !== 'boolean') {
+    return invalidArgs('filter_view "reset" must be a boolean when provided.');
+  }
+  if (args.reset === true) return null;
+
+  if (
+    args.keepIndices !== undefined &&
+    (!Array.isArray(args.keepIndices) ||
+      !args.keepIndices.every((item) => typeof item === 'number' && Number.isInteger(item)))
+  ) {
+    return invalidArgs('filter_view "keepIndices" must be an array of integers.');
+  }
+  if (
+    args.keepTexts !== undefined &&
+    (!Array.isArray(args.keepTexts) ||
+      !args.keepTexts.every((item) => typeof item === 'string' && item.trim().length > 0))
+  ) {
+    return invalidArgs('filter_view "keepTexts" must be an array of non-empty strings.');
+  }
+
+  const hasTargets =
+    (Array.isArray(args.keepIndices) && args.keepIndices.length > 0) ||
+    (Array.isArray(args.keepTexts) && args.keepTexts.length > 0);
+  return hasTargets
+    ? null
+    : invalidArgs('filter_view requires a non-empty "keepIndices" or "keepTexts" array, or reset=true.');
+}
+
 function validateBrowserToolArgs(
   name: BrowserToolName,
   args: Record<string, unknown>,
@@ -167,6 +196,8 @@ function validateBrowserToolArgs(
       return null;
     case 'query_table':
       return validateQueryTableArgs(args);
+    case 'filter_view':
+      return validateFilterViewArgs(args);
     case 'navigate':
       if (typeof args.path !== 'string' || !args.path.trim()) {
         return invalidArgs('navigate requires a non-empty string "path" argument.');

@@ -149,11 +149,26 @@ export interface QueryTableResult {
   sample: Record<string, string>[];
 }
 
+export interface FilterViewInput {
+  keepIndices?: number[];
+  keepTexts?: string[];
+  reset?: boolean;
+}
+
+export interface FilterViewResult {
+  keptCount: number;
+  hiddenCount: number;
+  totalItems: number;
+  restoredCount?: number;
+  message: string;
+}
+
 export type BrowserToolName =
   | 'navigate'
   | 'get_current_page'
   | 'get_full_page'
   | 'query_table'
+  | 'filter_view'
   | 'dom_action'
   | 'highlight';
 

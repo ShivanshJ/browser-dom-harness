@@ -7,6 +7,8 @@ export type {
   DomActionInput,
   DomActionOp,
   DomSnapshot,
+  FilterViewInput,
+  FilterViewResult,
   HarnessEvent,
   LlmClient,
   LlmResponse,
@@ -91,3 +93,4 @@ export {
 } from './core/action-cache.js';
 export { compactSnapshotContent, describeCompactElement } from './browser/compact-snapshot.js';
 export { queryTableInDocument } from './browser/table-query.js';
+export { filterViewInDocument, resetFilteredView } from './browser/view-filter.js';

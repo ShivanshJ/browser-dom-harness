@@ -8,6 +8,8 @@ import type {
   ElementLocator,
   DomActionOp,
   DomSnapshot,
+  FilterViewInput,
+  FilterViewResult,
   QueryTableInput,
   QueryTableResult,
   ToolResult,
@@ -34,6 +36,7 @@ import {
 } from './element-state.js';
 import { NavigatorController } from './navigator-controller.js';
 import { InvalidTableQueryError, queryTableInDocument } from './table-query.js';
+import { filterViewInDocument, findElementsByText, resetFilteredView } from './view-filter.js';
 
 const DEFAULT_IGNORE_ATTRIBUTE = 'data-dom-harness-ignore';
 const DEFAULT_SETTLE_QUIET_MS = 120;
@@ -1052,6 +1055,109 @@ export class BrowserDomController {
         snapshot: this.lastSnapshot ?? undefined,
       };
     }
+  }
+
+  /**
+   * Visually filters a repeating card grid, list, or table in the DOM so only items containing
+   * `keepIndices` or `keepTexts` remain visible, or restores all hidden items when `reset` is true.
+   */
+  async filterView(input: FilterViewInput): Promise<ToolResult<FilterViewResult>> {
+    const unavailable = await this.ensureReady();
+    if (unavailable) return unavailable;
+
+    const doc = this.getDocument();
+    if (!doc) {
+      return { ok: false, errorCode: 'ACTION_FAILED', error: 'Document is unavailable for filter_view.' };
+    }
+
+    const prevHash = this.lastSnapshot?.hash;
+    if (input.reset === true) {
+      const restoredCount = resetFilteredView(doc);
+      const snapshot = await this.captureSnapshotSafe();
+      return {
+        ok: true,
+        result: {
+          keptCount: restoredCount,
+          hiddenCount: 0,
+          totalItems: restoredCount,
+          restoredCount,
+          message:
+            restoredCount > 0
+              ? `Restored ${restoredCount} previously hidden items.`
+              : 'No items were hidden by filter_view.',
+        },
+        snapshot,
+        changed: restoredCount > 0 || (prevHash !== undefined && snapshot?.hash !== prevHash),
+      };
+    }
+
+    const indices = input.keepIndices ?? [];
+    const texts = input.keepTexts ?? [];
+    if (indices.length === 0 && texts.length === 0) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_ARGS',
+        error: 'filter_view requires a non-empty "keepIndices" or "keepTexts" array, or reset=true.',
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+
+    const { elements, missingIndices } = await this.resolveFilterTargets(doc, indices, texts);
+    if (elements.length === 0) {
+      return {
+        ok: false,
+        errorCode: 'ELEMENT_NOT_FOUND',
+        error:
+          indices.length > 0
+            ? `None of the requested indices (${missingIndices.join(', ')}) were found in the current DOM snapshot.`
+            : 'None of the requested keepTexts matched visible elements on the page.',
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+
+    try {
+      const outcome = filterViewInDocument(doc, elements, { ignoreSelectors: this.ignoreSelectors });
+      const snapshot = await this.captureSnapshotSafe();
+      return {
+        ok: true,
+        result: outcome,
+        snapshot,
+        changed: outcome.hiddenCount > 0 || (prevHash !== undefined && snapshot?.hash !== prevHash),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        errorCode: 'ACTION_FAILED',
+        error: `Failed to filter view: ${toErrorMessage(error)}`,
+        snapshot: await this.captureSnapshotSafe(),
+      };
+    }
+  }
+
+  private async resolveFilterTargets(
+    doc: Document,
+    indices: readonly number[],
+    texts: readonly string[],
+  ): Promise<{ elements: Element[]; missingIndices: number[] }> {
+    const seen = new Set<Element>();
+    const missingIndices: number[] = [];
+
+    for (const index of indices) {
+      const el = await this.resolveOrIndexElement(index);
+      if (!el || !el.isConnected) {
+        missingIndices.push(index);
+      } else {
+        seen.add(el);
+      }
+    }
+
+    if (texts.length > 0) {
+      for (const el of findElementsByText(doc, texts, { ignoreSelectors: this.ignoreSelectors })) {
+        seen.add(el);
+      }
+    }
+
+    return { elements: Array.from(seen), missingIndices };
   }
 
   /**

@@ -52,19 +52,19 @@ export const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
   {
     name: 'get_current_page',
     description:
-      'Compact snapshot of interactive controls with sample previews for multi-row tables/lists. Pass query to keep matching lines, or use get_full_page when you need all table rows/cell text.',
+      'Compact snapshot of interactive controls with sample previews for multi-row tables/lists. Pass query only on very large pages; do not re-call when you already have an up-to-date get_full_page snapshot.',
     parameters: obj({ query: { type: 'string' } }),
   },
   {
     name: 'get_full_page',
     description:
-      'Full DOM snapshot expanding all visible table/list rows and cell text (use when compact previews hide data you need). Omit query to see everything; pass query only on very large pages.',
+      'Full DOM snapshot expanding all visible table/list/card items and text. Omit query to see everything; avoid re-calling unless a page action changed the DOM.',
     parameters: obj({ query: { type: 'string' } }),
   },
   {
     name: 'query_table',
     description:
-      'Filter, count, and group rows in a table/grid (including virtualized tables). Pass where ({ Column: value }), match ("exact"|"contains"), groupBy, limit, or optional table index.',
+      'Read-only count/group/filter for HTML <table> or ARIA [role="grid"] elements only (not card grids). Supports string exact/contains matching only (no >/< numeric operators).',
     parameters: obj({
       index: { type: 'integer' },
       where: {
@@ -74,6 +74,22 @@ export const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
       match: { type: 'string', enum: ['exact', 'contains'] },
       groupBy: { type: 'string' },
       limit: { type: 'integer' },
+    }),
+  },
+  {
+    name: 'filter_view',
+    description:
+      'Visually filter a repeating card grid, list, or table in the DOM so only matching items remain visible. Pass keepIndices (element indices) or keepTexts (unique item titles/snippets to keep), or reset=true to restore hidden items.',
+    parameters: obj({
+      keepIndices: {
+        type: 'array',
+        items: { type: 'integer' },
+      },
+      keepTexts: {
+        type: 'array',
+        items: { type: 'string' },
+      },
+      reset: { type: 'boolean' },
     }),
   },
   {
@@ -258,6 +274,8 @@ export function createToolRegistry(options: ToolRegistryOptions): ToolRegistry {
       ),
     query_table: (args, signal) =>
       executeBrowserToolValidated(options.transport, 'query_table', args, signal),
+    filter_view: (args, signal) =>
+      executeBrowserToolValidated(options.transport, 'filter_view', args, signal),
     navigate: (args, signal) =>
       executeBrowserToolValidated(options.transport, 'navigate', args, signal),
     dom_action: (args, signal) =>

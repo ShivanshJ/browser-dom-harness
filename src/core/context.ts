@@ -4,7 +4,7 @@ const OMITTED_SNAPSHOT_CONTENT =
   '[previous DOM snapshot omitted — use latest snapshot]';
 const STUCK_LOOP_CONSECUTIVE_LIMIT = 2;
 const STUCK_LOOP_BLOCK_LIMIT = 3;
-const MUTATING_TOOLS = new Set(['dom_action', 'navigate', 'call_api']);
+const MUTATING_TOOLS = new Set(['dom_action', 'navigate', 'call_api', 'filter_view']);
 
 export interface ToolCallOutcome {
   name: string;
@@ -61,14 +61,53 @@ export function canonicalizeArgs(args: Record<string, unknown>): string {
   return JSON.stringify(canonicalizeValue(args));
 }
 
+type ParsedSnapshotEntry = {
+  payload: Record<string, unknown>;
+  snapshot: Record<string, unknown>;
+};
+
+function isMutatingMessage(msg: ChatMessage): boolean {
+  return (
+    (msg.role === 'tool' && Boolean(msg.toolName && MUTATING_TOOLS.has(msg.toolName))) ||
+    (msg.role === 'assistant' && Boolean(msg.toolCalls?.some((c) => MUTATING_TOOLS.has(c.name))))
+  );
+}
+
+function findFullestUnchangedSnapshotIndex(
+  messages: readonly ChatMessage[],
+  parsedByIndex: ReadonlyMap<number, ParsedSnapshotEntry>,
+  latestIndex: number,
+): number {
+  const latest = parsedByIndex.get(latestIndex);
+  if (!latest) return -1;
+
+  const latestUrl = typeof latest.snapshot.url === 'string' ? latest.snapshot.url : null;
+  let fullestIndex = -1;
+  let fullestLen =
+    typeof latest.snapshot.content === 'string' ? latest.snapshot.content.length : 0;
+
+  for (let i = latestIndex; i >= 0; i--) {
+    if (isMutatingMessage(messages[i])) break;
+    if (i === latestIndex) continue;
+    const entry = parsedByIndex.get(i);
+    if (!entry || (latestUrl !== null && entry.snapshot.url !== latestUrl)) continue;
+    const len = typeof entry.snapshot.content === 'string' ? entry.snapshot.content.length : 0;
+    if (len > fullestLen) {
+      fullestLen = len;
+      fullestIndex = i;
+    }
+  }
+  return fullestIndex;
+}
+
 /**
  * Collapses older tool DOM snapshots while leaving the latest snapshot and static system prompt untouched.
+ * If the latest snapshot is a narrower view of the same page with no mutating tool in between
+ * (e.g. a queried get_current_page after an unfiltered get_full_page), the fullest earlier snapshot
+ * from that unchanged page state is also preserved.
  */
 export function pruneStaleSnapshots(messages: ChatMessage[]): ChatMessage[] {
-  const parsedByIndex = new Map<
-    number,
-    { payload: Record<string, unknown>; snapshot: Record<string, unknown> }
-  >();
+  const parsedByIndex = new Map<number, ParsedSnapshotEntry>();
   let latestSnapshotIndex = -1;
 
   for (let i = 0; i < messages.length; i++) {
@@ -83,8 +122,21 @@ export function pruneStaleSnapshots(messages: ChatMessage[]): ChatMessage[] {
     }
   }
 
+  const keptIndexes = new Set<number>();
+  if (latestSnapshotIndex >= 0) {
+    keptIndexes.add(latestSnapshotIndex);
+    const fullestUnchanged = findFullestUnchangedSnapshotIndex(
+      messages,
+      parsedByIndex,
+      latestSnapshotIndex,
+    );
+    if (fullestUnchanged >= 0) {
+      keptIndexes.add(fullestUnchanged);
+    }
+  }
+
   return messages.map((msg, index) => {
-    if (index === latestSnapshotIndex || msg.role !== 'tool') {
+    if (keptIndexes.has(index) || msg.role !== 'tool') {
       return { ...msg };
     }
     const parsed = parsedByIndex.get(index);

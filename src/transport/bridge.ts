@@ -2,6 +2,7 @@ import type { BrowserDomController } from '../browser/dom-controller.js';
 import type {
   BrowserToolName,
   DomActionInput,
+  FilterViewInput,
   QueryTableInput,
   ToolResult,
   ToolTransport,
@@ -56,6 +57,8 @@ async function dispatchBrowserTool(
           args as unknown as QueryTableInput,
           signal,
         );
+      case 'filter_view':
+        return await controller.filterView(args as unknown as FilterViewInput);
       case 'navigate':
         return await controller.navigate(args.path as string);
       case 'dom_action':

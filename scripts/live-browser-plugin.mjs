@@ -101,6 +101,7 @@ function clampViewport(width, height) {
 export function liveBrowserPlugin() {
   let runtimeBundlePromise = null;
   let context = null;
+  let fallbackBrowser = null;
   let activePage = null;
   let cdpSession = null;
   let screencastRunning = false;
@@ -249,7 +250,15 @@ export function liveBrowserPlugin() {
           channel: 'chrome',
         });
       } catch {
-        context = await chromium.launchPersistentContext(LIVE_PROFILE_DIR, launchOptions);
+        fallbackBrowser = await chromium.launch({
+          headless: true,
+          channel: 'chrome',
+        });
+        context = await fallbackBrowser.newContext({
+          viewport,
+          bypassCSP: true,
+          deviceScaleFactor: 1,
+        });
       }
 
       await context.addInitScript(runtimeCode);
@@ -296,6 +305,11 @@ export function liveBrowserPlugin() {
       context = null;
       activePage = null;
       await prev.close().catch(() => {});
+    }
+    if (fallbackBrowser) {
+      const prevBrowser = fallbackBrowser;
+      fallbackBrowser = null;
+      await prevBrowser.close().catch(() => {});
     }
   };
 
