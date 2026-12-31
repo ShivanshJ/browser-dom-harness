@@ -273,7 +273,6 @@ describe('BrowserDomHarness ReAct loop', () => {
         'get_current_page',
         'get_full_page',
         'query_table',
-        'filter_view',
         'navigate',
         'dom_action',
         'highlight',

@@ -77,22 +77,6 @@ export const CORE_TOOL_SCHEMAS: readonly ToolSchema[] = [
     }),
   },
   {
-    name: 'filter_view',
-    description:
-      'Visually filter a repeating card grid, list, or table in the DOM so only matching items remain visible. Pass keepIndices (element indices) or keepTexts (unique item titles/snippets to keep), or reset=true to restore hidden items.',
-    parameters: obj({
-      keepIndices: {
-        type: 'array',
-        items: { type: 'integer' },
-      },
-      keepTexts: {
-        type: 'array',
-        items: { type: 'string' },
-      },
-      reset: { type: 'boolean' },
-    }),
-  },
-  {
     name: 'navigate',
     description: 'Go to an in-app route, e.g. "/account".',
     parameters: obj({ path: { type: 'string' } }, ['path']),
@@ -232,6 +216,34 @@ function applyPageQuery(result: ToolResult, query: unknown, isFullPage = false):
 }
 
 /**
+ * Opt-in CustomTool for reversible client-side DOM filtering (`filter_view`).
+ * Pass into `customTools: [createFilterViewTool(transport)]` when an app wants the agent
+ * to visually hide non-matching cards, list items, or table rows.
+ */
+export function createFilterViewTool(transport: ToolTransport): CustomTool {
+  return {
+    schema: {
+      name: 'filter_view',
+      description:
+        'Visually filter a repeating card grid, list, or table in the DOM so only matching items remain visible. Pass keepIndices (element indices) or keepTexts (unique item titles/snippets to keep), or reset=true to restore hidden items.',
+      parameters: obj({
+        keepIndices: {
+          type: 'array',
+          items: { type: 'integer' },
+        },
+        keepTexts: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+        reset: { type: 'boolean' },
+      }),
+    },
+    execute: (args, signal) =>
+      executeBrowserToolValidated(transport, 'filter_view', args, signal),
+  };
+}
+
+/**
  * Creates the tool registry with JSON schemas and safe runtime argument validation.
  * `call_api` is offered only when the host registered API handlers.
  */
@@ -274,8 +286,6 @@ export function createToolRegistry(options: ToolRegistryOptions): ToolRegistry {
       ),
     query_table: (args, signal) =>
       executeBrowserToolValidated(options.transport, 'query_table', args, signal),
-    filter_view: (args, signal) =>
-      executeBrowserToolValidated(options.transport, 'filter_view', args, signal),
     navigate: (args, signal) =>
       executeBrowserToolValidated(options.transport, 'navigate', args, signal),
     dom_action: (args, signal) =>

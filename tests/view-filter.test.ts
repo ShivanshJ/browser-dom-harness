@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  createFilterViewTool,
+  createToolRegistry,
   filterViewInDocument,
+  PlanManager,
   pruneStaleSnapshots,
   resetFilteredView,
   type ChatMessage,
   type DomSnapshot,
+  type ToolTransport,
 } from '../src/index.js';
 import { findElementsByText } from '../src/browser/view-filter.js';
 
@@ -142,6 +146,34 @@ describe('filterViewInDocument & resetFilteredView', () => {
     const banner = document.querySelector('.solo-banner')!;
     expect(() => filterViewInDocument(document, [banner])).toThrow();
     expect(cards[0].style.display).toBe('none');
+  });
+
+  it('exposes filter_view as an opt-in custom tool via createFilterViewTool', async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const transport: ToolTransport = {
+      executeBrowserTool: async (name, args) => {
+        calls.push({ name, args });
+        return { ok: true, result: { keptCount: 2, hiddenCount: 1, totalItems: 3, message: 'ok' } };
+      },
+    };
+
+    const defaultRegistry = createToolRegistry({ transport, planManager: new PlanManager() });
+    expect(defaultRegistry.schemas.map((s) => s.name)).not.toContain('filter_view');
+
+    const optInRegistry = createToolRegistry({
+      transport,
+      planManager: new PlanManager(),
+      customTools: [createFilterViewTool(transport)],
+    });
+    expect(optInRegistry.schemas.map((s) => s.name)).toContain('filter_view');
+
+    const res = await optInRegistry.execute({
+      id: 'fv-1',
+      name: 'filter_view',
+      arguments: { keepTexts: ['Sunset Sail'] },
+    });
+    expect(res.ok).toBe(true);
+    expect(calls).toEqual([{ name: 'filter_view', args: { keepTexts: ['Sunset Sail'] } }]);
   });
 });
 

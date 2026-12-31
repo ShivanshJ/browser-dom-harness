@@ -111,12 +111,13 @@ Exclude your chat widget from indexing:
 | `get_current_page` | Compact indexed DOM snapshot (role, accessible name, state, links) with collapsed previews for large tables/lists. Optional `query` keeps matching lines + context |
 | `get_full_page` | Full indexed DOM snapshot expanding all visible table/list/card rows and text. Optional `query` for very large pages |
 | `query_table` | Read-only filter, count, and `groupBy` on HTML `<table>` / ARIA `[role="grid"]` elements (including virtualized tables) using string `exact`/`contains` matching |
-| `filter_view` | Visually hide non-matching items in a repeating card grid, list, or table via `keepIndices` or `keepTexts`, and restore anytime with `reset: true` |
 | `navigate` | Navigate via custom SPA callback or `history.pushState` + `popstate`, then wait for DOM settle |
 | `dom_action` | Execute `click`, `right_click`, `drag_and_drop`, `input`, `select` (including comma-separated multi-select), `hover`, `scroll`, `press_key` (including shortcuts like `Control+k`), or `wait` after actionability checks |
 | `highlight` | Render a `NavigatorController` spotlight + tooltip overlay on an indexed element |
 | `update_plan` | Update the ordered `PlanStep[]` checklist (`pending`, `in_progress`, `completed`, `blocked`, `skipped`) for multi-step tasks |
 | `call_api` | Only exposed when `apiHandlers` are registered: invoke an app-defined backend/client action directly without driving the UI |
+
+Need reversible client-side DOM filtering (hiding non-matching cards, list items, or table rows)? Opt in with `customTools: [createFilterViewTool(transport)]`.
 
 ---
 
@@ -144,7 +145,7 @@ const customTools: CustomTool[] = [{
 const harness = new BrowserDomHarness({
   llm: appBackendLlmClient,
   transport: new LocalToolTransport(controller),
-  disabledTools: ['filter_view', 'highlight', 'update_plan'],
+  disabledTools: ['highlight', 'update_plan'],
   customTools,
   beforeToolCall: async (call) => {
     if (call.name === 'call_api' && call.arguments.action === 'delete_workspace') {

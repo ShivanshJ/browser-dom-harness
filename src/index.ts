@@ -43,6 +43,7 @@ export { executeApiAction } from './tools/api-tool.js';
 export { PlanManager } from './tools/plan-tool.js';
 export { executeBrowserToolValidated } from './tools/browser-tools.js';
 export {
+  createFilterViewTool,
   createToolRegistry,
   type CustomTool,
   type ToolRegistry,
