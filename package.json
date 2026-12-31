@@ -2,7 +2,35 @@
   "name": "browser-dom-harness",
   "version": "0.1.0",
   "description": "Lightweight Pi-inspired in-page browser chat agent harness",
+  "license": "MIT",
+  "homepage": "https://shivanshj.github.io/browser-dom-harness/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShivanshJ/browser-dom-harness.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ShivanshJ/browser-dom-harness/issues"
+  },
+  "keywords": [
+    "ai-agent",
+    "browser-agent",
+    "dom",
+    "llm",
+    "tool-calling",
+    "in-page-agent",
+    "copilot",
+    "typescript"
+  ],
   "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -15,7 +43,11 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "dev": "vite",
-    "build": "tsc -p tsconfig.build.json && vite build"
+    "build:lib": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc -p tsconfig.build.json",
+    "build:demo": "vite build",
+    "build:pages": "npm run build:demo && node -e \"import('node:fs').then(fs => { fs.rmSync('dist-pages', { recursive: true, force: true }); fs.mkdirSync('dist-pages/playground', { recursive: true }); fs.copyFileSync('site/index.html', 'dist-pages/index.html'); fs.cpSync('dist-demo', 'dist-pages/playground', { recursive: true }); fs.writeFileSync('dist-pages/.nojekyll', ''); })\"",
+    "build": "npm run build:lib && npm run build:demo",
+    "prepack": "npm run build:lib"
   },
   "dependencies": {
     "@page-agent/page-controller": "^1.12.4"

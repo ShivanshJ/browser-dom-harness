@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>browser-dom-harness — Minimal in-page browser agent harness</title>
+    <meta
+      name="description"
+      content="Lightweight Pi-inspired TypeScript harness for in-page browser chat agents. Static prompt caching, strict DOM actionability guards, zero framework lock-in."
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fafafa;
+        --surface: #ffffff;
+        --surface-2: #f3f4f6;
+        --border: #e5e7eb;
+        --text: #111827;
+        --muted: #6b7280;
+        --accent: #2563eb;
+        --accent-soft: #eff6ff;
+        --accent-text: #1d4ed8;
+        --green: #15803d;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+        --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0b0d12;
+          --surface: #11141c;
+          --surface-2: #181c26;
+          --border: #252b3b;
+          --text: #f3f4f6;
+          --muted: #9ca3af;
+          --accent: #3b82f6;
+          --accent-soft: rgba(59, 130, 246, 0.14);
+          --accent-text: #93c5fd;
+          --green: #4ade80;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+        font-size: 15px;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: inherit;
+      }
+
+      .chrome-bar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 20px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+
+      .chrome-left {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+      }
+
+      .dots {
+        display: flex;
+        gap: 6px;
+      }
+
+      .dots span {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--border);
+      }
+
+      .url-pill {
+        padding: 3px 10px;
+        border-radius: 6px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .url-pill strong {
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .chrome-links {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        white-space: nowrap;
+      }
+
+      .chrome-links a {
+        text-decoration: none;
+        color: var(--muted);
+      }
+
+      .chrome-links a:hover {
+        color: var(--text);
+      }
+
+      .chrome-links a.nav-cta {
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 56px 20px 80px;
+      }
+
+      .meta-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 14px;
+      }
+
+      .idx {
+        display: inline-block;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--accent-soft);
+        color: var(--accent-text);
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 600;
+      }
+
+      h1 {
+        margin: 0 0 12px;
+        font-family: var(--mono);
+        font-size: clamp(26px, 4.5vw, 36px);
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1.15;
+      }
+
+      .lead {
+        margin: 0 0 26px;
+        font-size: 16px;
+        color: var(--muted);
+        max-width: 62ch;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 20px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 15px;
+        border-radius: 7px;
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        cursor: pointer;
+      }
+
+      .btn:hover {
+        border-color: var(--muted);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        opacity: 0.92;
+        border-color: var(--accent);
+      }
+
+      .btn-primary .idx {
+        background: rgba(255, 255, 255, 0.2);
+        color: #ffffff;
+      }
+
+      .install-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 11px 14px;
+        border-radius: 8px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 13px;
+        margin-bottom: 40px;
+      }
+
+      .install-box code {
+        color: var(--text);
+        overflow-x: auto;
+      }
+
+      .install-box .prompt {
+        color: var(--muted);
+        user-select: none;
+      }
+
+      .copy-btn {
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 11px;
+        padding: 4px 9px;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+
+      .copy-btn:hover {
+        color: var(--text);
+      }
+
+      section {
+        margin-top: 44px;
+        padding-top: 28px;
+        border-top: 1px solid var(--border);
+      }
+
+      h2 {
+        margin: 0 0 14px;
+        font-family: var(--mono);
+        font-size: 14px;
+        font-weight: 700;
+        text-transform: lowercase;
+        letter-spacing: -0.01em;
+        color: var(--text);
+      }
+
+      .principles {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+      }
+
+      .principle {
+        padding: 14px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--surface);
+      }
+
+      .principle h3 {
+        margin: 0 0 6px;
+        font-family: var(--mono);
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .principle p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      pre {
+        margin: 0;
+        padding: 16px;
+        border-radius: 8px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        overflow-x: auto;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        line-height: 1.55;
+      }
+
+      .snapshot-demo .state {
+        color: var(--green);
+      }
+
+      .snapshot-demo .disabled {
+        color: var(--muted);
+      }
+
+      .tool-list {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13.5px;
+      }
+
+      .tool-list tr {
+        border-bottom: 1px solid var(--border);
+      }
+
+      .tool-list tr:last-child {
+        border-bottom: 0;
+      }
+
+      .tool-list td {
+        padding: 9px 0;
+        vertical-align: top;
+      }
+
+      .tool-list td:first-child {
+        width: 170px;
+        padding-right: 16px;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .tool-list td:last-child {
+        color: var(--muted);
+      }
+
+      .footnote {
+        margin-top: 12px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .footnote code {
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--text);
+        background: var(--surface-2);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+
+      footer {
+        margin-top: 56px;
+        padding-top: 20px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      footer a {
+        text-decoration: none;
+      }
+
+      footer a:hover {
+        color: var(--text);
+      }
+
+      @media (max-width: 680px) {
+        .principles {
+          grid-template-columns: 1fr;
+        }
+        .tool-list td:first-child {
+          width: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="chrome-bar">
+      <div class="chrome-left">
+        <div class="dots" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div class="url-pill">dom://<strong>browser-dom-harness</strong></div>
+      </div>
+      <nav class="chrome-links" aria-label="Primary">
+        <a href="./playground/" class="nav-cta">Playground &rarr;</a>
+        <a href="https://github.com/ShivanshJ/browser-dom-harness">GitHub</a>
+        <a href="https://www.npmjs.com/package/browser-dom-harness">npm</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="meta-tag">
+        <span class="idx">[0]</span>
+        <span>typescript &middot; mit &middot; zero framework lock-in</span>
+      </div>
+
+      <h1>browser-dom-harness</h1>
+      <p class="lead">
+        A minimal, Pi-inspired harness for in-page browser chat agents. Static prompt caching,
+        compact DOM snapshots, strict actionability guards, and a clean client or
+        server&harr;browser transport seam.
+      </p>
+
+      <div class="actions">
+        <a href="./playground/" class="btn btn-primary">
+          <span class="idx">[1]</span>
+          <span>Open Live Playground &rarr;</span>
+        </a>
+        <a href="https://github.com/ShivanshJ/browser-dom-harness" class="btn">
+          <span class="idx">[2]</span>
+          <span>Source on GitHub</span>
+        </a>
+        <a href="https://www.npmjs.com/package/browser-dom-harness" class="btn">
+          <span class="idx">[3]</span>
+          <span>npm package</span>
+        </a>
+      </div>
+
+      <div class="install-box">
+        <code><span class="prompt">$ </span>npm install browser-dom-harness</code>
+        <button id="copy-install" type="button" class="copy-btn">copy</button>
+      </div>
+
+      <pre class="snapshot-demo" aria-label="Example compact DOM snapshot"><span class="idx">[0]</span> button "Profile"
+<span class="idx">[1]</span> button "Notifications" <span class="state">active</span>
+<span class="idx">[7]</span> switch "Email Security alerts" <span class="state">checked</span>
+<span class="idx">[13]</span> switch "Email Mentions" <span class="state">checked</span>
+<span class="idx">[22]</span> button "Save changes" <span class="disabled">disabled</span></pre>
+
+      <section>
+        <h2>// design</h2>
+        <div class="principles">
+          <div class="principle">
+            <h3>static prompt</h3>
+            <p>
+              URLs, plans, and DOM snapshots stay out of the system message so prompt prefix
+              caching stays intact across turns.
+            </p>
+          </div>
+          <div class="principle">
+            <h3>guard before click</h3>
+            <p>
+              Checks disabled, readonly, inert, and occluded elements before mutating the DOM,
+              then waits for MutationObserver settle.
+            </p>
+          </div>
+          <div class="principle">
+            <h3>in-page or remote</h3>
+            <p>
+              Run entirely client-side with <code>LocalToolTransport</code> or host the loop on
+              your backend via <code>RemoteToolBridge</code>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>// core tools</h2>
+        <table class="tool-list">
+          <tr>
+            <td>get_current_page</td>
+            <td>Compact indexed DOM snapshot (role, accessible name, state, links).</td>
+          </tr>
+          <tr>
+            <td>get_full_page</td>
+            <td>Expanded snapshot when tables or lists collapse rows in compact view.</td>
+          </tr>
+          <tr>
+            <td>query_table</td>
+            <td>Read-only filter, count, and groupBy on tables and virtualized grids.</td>
+          </tr>
+          <tr>
+            <td>dom_action</td>
+            <td>Click, right-click, drag-and-drop, input, multi-select, hover, scroll, keys.</td>
+          </tr>
+          <tr>
+            <td>navigate</td>
+            <td>SPA router callback or History API navigation with post-settle snapshot.</td>
+          </tr>
+          <tr>
+            <td>highlight</td>
+            <td>Spotlight an indexed element with a non-indexed tooltip overlay.</td>
+          </tr>
+          <tr>
+            <td>update_plan</td>
+            <td>Optional step checklist for multi-turn workflows.</td>
+          </tr>
+        </table>
+        <p class="footnote">
+          Disable any built-in with <code>disabledTools</code>, or extend with
+          <code>customTools</code>, <code>apiHandlers</code>, and opt-in
+          <code>createFilterViewTool(transport)</code>.
+        </p>
+      </section>
+
+      <section>
+        <h2>// quickstart</h2>
+        <pre><code>import {
+  BrowserDomController,
+  BrowserDomHarness,
+  LocalToolTransport,
+} from 'browser-dom-harness';
+
+const controller = new BrowserDomController({
+  navigate: (path) => router.push(path),
+});
+
+const harness = new BrowserDomHarness({
+  llm: myBackendLlmClient, // or OpenAiCompatibleClient for local dev
+  transport: new LocalToolTransport(controller),
+});
+
+const result = await harness.run('turn on dark mode', {
+  currentUrl: window.location.href,
+});</code></pre>
+      </section>
+
+      <footer>
+        <span>MIT License &middot; browser-dom-harness</span>
+        <span>
+          <a href="./playground/">Playground</a> &middot;
+          <a href="https://github.com/ShivanshJ/browser-dom-harness">GitHub</a> &middot;
+          <a href="https://www.npmjs.com/package/browser-dom-harness">npm</a>
+        </span>
+      </footer>
+    </main>
+
+    <script>
+      const btn = document.getElementById('copy-install');
+      btn?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText('npm install browser-dom-harness');
+          btn.textContent = 'copied';
+          setTimeout(() => (btn.textContent = 'copy'), 1500);
+        } catch {
+          btn.textContent = 'npm i browser-dom-harness';
+        }
+      });
+    </script>
+  </body>
+</html>

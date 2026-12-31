@@ -4,6 +4,7 @@ import {
   LocalStorageActionCache,
   LocalToolTransport,
   OpenAiCompatibleClient,
+  createFilterViewTool,
   type ChatMessage,
   type HarnessEvent,
   type LlmClient,
@@ -758,6 +759,20 @@ export function bootPlayground(): void {
     }
   };
 
+  const isStaticProdBuild = Boolean(
+    (import.meta as { env?: { PROD?: boolean } }).env?.PROD,
+  );
+  if (isStaticProdBuild && urlLoaderForm) {
+    urlLoaderForm.hidden = true;
+    const divider = urlLoaderForm.parentElement?.querySelector('.switcher-divider') as HTMLElement | null;
+    if (divider) divider.hidden = true;
+    const homeLink = document.createElement('a');
+    homeLink.href = '../';
+    homeLink.textContent = '← Home';
+    homeLink.style.cssText = 'font-size:12px;font-weight:600;color:var(--text-muted);text-decoration:none;margin-right:4px;';
+    urlLoaderForm.parentElement?.prepend(homeLink);
+  }
+
   urlLoaderForm?.addEventListener('submit', (event) => {
     event.preventDefault();
     openExternalUrl(urlLoaderInput?.value ?? '');
@@ -949,6 +964,7 @@ export function bootPlayground(): void {
       transport: activeTransport,
       maxTurns: 10,
       actionCache: { store: actionCacheStore },
+      customTools: externalSession ? [createFilterViewTool(activeTransport)] : [],
     });
 
     const unsubscribe = harness.subscribe((event) => {

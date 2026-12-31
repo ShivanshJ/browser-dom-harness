@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-demo/
+dist-pages/
 .superpowers/
 .DS_Store
 *.log
