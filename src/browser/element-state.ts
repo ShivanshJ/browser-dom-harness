@@ -272,6 +272,8 @@ export function readElementState(element: Element): ElementState {
   if (element instanceof HTMLInputElement) {
     if (element.type === 'checkbox' || element.type === 'radio') {
       state.checked = String(element.checked);
+    } else if (element.type === 'password') {
+      state.value = element.value ? '••••' : '';
     } else {
       state.value = element.value;
     }

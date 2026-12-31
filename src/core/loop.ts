@@ -476,6 +476,7 @@ export class BrowserDomHarness {
       argsKey,
       ok: rawResult.ok,
       changed: rawResult.changed,
+      snapshotHash: rawResult.snapshot?.hash,
     });
 
     const { eventResult, messagePayload } = applyStuckNudge(rawResult, loopBlock ? null : nudge);

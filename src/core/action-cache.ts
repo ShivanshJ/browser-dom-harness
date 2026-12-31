@@ -73,10 +73,11 @@ export class LocalStorageActionCache implements ActionCacheStore {
   }
 }
 
-function urlPath(currentUrl?: string): string {
+function urlRouteKey(currentUrl?: string): string {
   if (!currentUrl) return '';
   try {
-    return new URL(currentUrl, 'http://local').pathname;
+    const parsed = new URL(currentUrl, 'http://local');
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
     return currentUrl;
   }
@@ -85,10 +86,11 @@ function urlPath(currentUrl?: string): string {
 export function defaultCacheKey(userMessage: string, currentUrl?: string): string | null {
   const goal = userMessage
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/[^\p{L}\p{N}\s.+\-/]/gu, ' ')
+    .replace(/[.+\-/]+(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return goal ? `${urlPath(currentUrl)}|${goal}` : null;
+  return goal ? `${urlRouteKey(currentUrl)}|${goal}` : null;
 }
 
 export interface ExecutedCall {
@@ -96,17 +98,29 @@ export interface ExecutedCall {
   result: ToolResult;
 }
 
-const NON_REPLAYABLE_TOOLS = new Set(['call_api']);
+const READ_ONLY_TOOLS = new Set([
+  'get_current_page',
+  'get_full_page',
+  'query_table',
+  'highlight',
+  'update_plan',
+]);
 const NON_CACHEABLE_ERRORS = new Set(['LOOP_DETECTED', 'BLOCKED_BY_HOOK']);
 const ACTION_TOOLS = new Set(['dom_action', 'navigate']);
 
 /**
- * Turns a successful run into replayable steps. Returns null when the run should not be cached:
- * it only read things (answers go stale), called an API, tripped a guard, or ended with an
- * unrecovered action failure.
+ * Turns a successful run into replayable steps. Returns null when the run cannot be faithfully
+ * replayed (read-only runs, API/custom/filter_view tools, drag_and_drop, targeted press_key,
+ * redacted password inputs, tripped guards, or unrecovered action failures).
  */
 export function buildCachedSteps(executed: readonly ExecutedCall[]): CachedStep[] | null {
-  if (executed.some(({ call }) => NON_REPLAYABLE_TOOLS.has(call.name))) return null;
+  if (
+    executed.some(
+      ({ call }) => !ACTION_TOOLS.has(call.name) && !READ_ONLY_TOOLS.has(call.name),
+    )
+  ) {
+    return null;
+  }
   if (executed.some(({ result }) => !result.ok && NON_CACHEABLE_ERRORS.has(result.errorCode))) {
     return null;
   }
@@ -139,13 +153,26 @@ export function buildCachedSteps(executed: readonly ExecutedCall[]): CachedStep[
     }
     if (call.name !== 'dom_action') continue;
 
-    const { index: _index, ...args } = call.arguments;
+    const { index, ...args } = call.arguments;
+    if (args.op === 'drag_and_drop') {
+      return null;
+    }
     const element = (result.result as { element?: ActedElement } | undefined)?.element;
+    // Never cache sensitive/redacted password inputs.
+    if (args.op === 'input' && element?.state?.value === '••••') {
+      return null;
+    }
     if (element) {
       const { state, ...locator } = element;
       steps.push({ tool: 'dom_action', args, locator, expectedState: state });
-    } else if (args.op === 'scroll' || args.op === 'press_key' || args.op === 'wait') {
+    } else if (args.op === 'scroll' || args.op === 'wait') {
       steps.push({ tool: 'dom_action', args });
+    } else if (args.op === 'press_key') {
+      // Targeted press_key depends on a specific element index and cannot replay safely without a locator.
+      if (index !== undefined) return null;
+      steps.push({ tool: 'dom_action', args });
+    } else {
+      return null;
     }
   }
   return steps.some((step) => step.tool === 'dom_action') ? steps : null;

@@ -132,6 +132,24 @@ describe('detectLoopBlock', () => {
   it('never blocks read-only tools', () => {
     expect(detectLoopBlock([inspect, inspect, inspect], { name: 'get_current_page', argsKey: '{}' })).toBeNull();
   });
+
+  it('allows repeating A→B→A→B sequences when each step advances to a new DOM hash', () => {
+    const step = (index: number, snapshotHash: string): ToolCallOutcome => ({
+      name: 'dom_action',
+      argsKey: JSON.stringify({ index, op: 'click' }),
+      ok: true,
+      changed: true,
+      snapshotHash,
+    });
+    // Deleting row [5] -> confirming [20] -> deleting next row [5] -> confirming [20]
+    expect(
+      detectLoopBlock([step(5, 'h1'), step(20, 'h2'), step(5, 'h3')], next(20)),
+    ).toBeNull();
+    // True oscillation back to h1 IS still blocked
+    expect(
+      detectLoopBlock([step(13, 'h1'), step(12, 'h2'), step(13, 'h1')], next(12))?.reason,
+    ).toMatch(/A→B→A→B/);
+  });
 });
 
 describe('harness loop', () => {

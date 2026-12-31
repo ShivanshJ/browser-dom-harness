@@ -629,4 +629,36 @@ describe('BrowserDomController and NavigatorController', () => {
       expect(res.result.element?.state).toMatchObject({ active: 'true' });
     }
   });
+
+  it('masks password values in readElementState and reports changed=false when only "*" markers disappear', async () => {
+    const pw = document.createElement('input');
+    pw.type = 'password';
+    pw.setAttribute('aria-label', 'Password');
+    pw.value = 'super-secret-123';
+    document.body.append(pw);
+
+    let captureCount = 0;
+    const mockPc = createMockPageController(
+      new Map([[0, pw]]),
+      () => (captureCount++ === 0 ? '*[0]<input type=password />' : '[0]<input type=password />'),
+    );
+    const controller = new BrowserDomController({
+      pageController: mockPc,
+      settleQuietMs: 0,
+      settleMaxMs: 0,
+    });
+    controllersToDispose.push(controller);
+
+    const first = await controller.inspectDom();
+    expect(first.ok).toBe(true);
+
+    // Clicking the password input without changing DOM should not leak value or report changed=true
+    const clicked = await controller.domAction({ op: 'click', index: 0 });
+    expect(clicked.ok).toBe(true);
+    if (clicked.ok) {
+      expect(clicked.changed).toBe(false);
+      expect(clicked.result.effect).not.toContain('super-secret-123');
+      expect(clicked.result.element?.state.value).toBe('••••');
+    }
+  });
 });

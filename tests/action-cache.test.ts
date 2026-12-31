@@ -111,4 +111,54 @@ describe('buildCachedSteps', () => {
     ]);
     expect(steps).toEqual([{ tool: 'dom_action', args: { op: 'click' }, locator: { role: 'button', name: 'Save' }, expectedState: {} }]);
   });
+
+  it('refuses to cache runs with drag_and_drop, filter_view, custom tools, targeted press_key, or password inputs', () => {
+    const btn = { role: 'button', name: 'Go', state: {} };
+    const clickCall = { call: { id: '1', name: 'dom_action', arguments: { op: 'click', index: 1 } }, result: ok({ element: btn }) };
+
+    expect(
+      buildCachedSteps([
+        clickCall,
+        { call: { id: '2', name: 'dom_action', arguments: { op: 'drag_and_drop', index: 1, targetIndex: 2 } }, result: ok({}) },
+      ]),
+    ).toBeNull();
+    expect(
+      buildCachedSteps([
+        clickCall,
+        { call: { id: '2', name: 'filter_view', arguments: { keepIndices: [1] } }, result: ok({}) },
+      ]),
+    ).toBeNull();
+    expect(
+      buildCachedSteps([
+        clickCall,
+        { call: { id: '2', name: 'archive_card', arguments: { id: 'c1' } }, result: ok({}) },
+      ]),
+    ).toBeNull();
+    expect(
+      buildCachedSteps([
+        clickCall,
+        { call: { id: '2', name: 'dom_action', arguments: { op: 'press_key', index: 1, value: 'Enter' } }, result: ok({}) },
+      ]),
+    ).toBeNull();
+    expect(
+      buildCachedSteps([
+        {
+          call: { id: '1', name: 'dom_action', arguments: { op: 'input', index: 1, value: 's3cr3t' } },
+          result: ok({ element: { role: 'textbox', name: 'Password', state: { value: '••••' } } }),
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it('distinguishes negative numbers, decimals, query params, and hash routes in defaultCacheKey', () => {
+    expect(defaultCacheKey('set price to -5', 'https://app.test/a')).not.toBe(
+      defaultCacheKey('set price to 5', 'https://app.test/a'),
+    );
+    expect(defaultCacheKey('open settings', 'https://app.test/#/billing')).not.toBe(
+      defaultCacheKey('open settings', 'https://app.test/#/account'),
+    );
+    expect(defaultCacheKey('open settings', 'https://app.test/app?tab=a')).not.toBe(
+      defaultCacheKey('open settings', 'https://app.test/app?tab=b'),
+    );
+  });
 });

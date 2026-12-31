@@ -1000,19 +1000,24 @@ export class BrowserDomController {
     this.refreshFilterLists();
     const state = await pageController.getBrowserState();
     const resolve = (idx: number) => this.resolveSafeElement(idx);
-    const content =
+    const compactOrRaw =
       this.snapshotFormat === 'compact'
-        ? options?.full
-          ? fullSnapshotContent(state.content, resolve)
-          : compactSnapshotContent(state.content, resolve)
+        ? compactSnapshotContent(state.content, resolve)
         : annotateBooleanControlAttributes(state.content, resolve);
+    const content =
+      this.snapshotFormat === 'compact' && options?.full
+        ? fullSnapshotContent(state.content, resolve)
+        : compactOrRaw;
+    // Hash a canonical form (always compact/raw with "*" new-element markers stripped) so
+    // `changed` reflects actual DOM mutations rather than first-capture stars or full/compact mode.
+    const canonicalForHash = compactOrRaw.replace(/^(\t*)\*(\[\d+\])/gm, '$1$2');
     const snapshot: DomSnapshot = {
       url: state.url,
       title: state.title,
       header: state.header,
       content,
       footer: state.footer,
-      hash: fnv1aHash(`${state.url}\n${content}`),
+      hash: fnv1aHash(`${state.url}\n${canonicalForHash}`),
       timestamp: Date.now(),
     };
     this.lastSnapshot = snapshot;

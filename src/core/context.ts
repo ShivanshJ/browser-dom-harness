@@ -11,6 +11,7 @@ export interface ToolCallOutcome {
   argsKey: string;
   ok: boolean;
   changed?: boolean;
+  snapshotHash?: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -208,11 +209,22 @@ export function detectLoopBlock(
   const nextKey = key(next);
 
   if (mutating.length >= 3) {
-    const [a, b, c] = mutating.slice(-3).map(key);
+    const [entryA, entryB, entryC] = mutating.slice(-3);
+    const a = key(entryA);
+    const b = key(entryB);
+    const c = key(entryC);
     if (a === c && b === nextKey && a !== b) {
-      return {
-        reason: 'Not run: this would undo your previous action again (A→B→A→B). The page shows the result of your last action.',
-      };
+      // If snapshot hashes are recorded and every step moved to a new DOM state (e.g.
+      // delete row [5] -> confirm [20] -> delete next row [5] -> confirm [20]), allow progress.
+      const hasHashes =
+        typeof entryA.snapshotHash === 'string' && typeof entryC.snapshotHash === 'string';
+      const returnedToEarlierState = !hasHashes || entryA.snapshotHash === entryC.snapshotHash;
+      if (returnedToEarlierState || isNoProgress(entryC)) {
+        return {
+          reason:
+            'Not run: this would undo your previous action again (A→B→A→B). The page shows the result of your last action.',
+        };
+      }
     }
   }
 
